@@ -1,0 +1,6 @@
+{
+  "name": "Valora",
+  "description": "Gestión financiera personal y patrimonial con precisión en centavos, flujo diario de caja, tarjetas, compromisos, presupuestos y bandeja de borradores.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
