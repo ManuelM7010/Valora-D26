@@ -296,7 +296,7 @@ export const CardsView: React.FC = () => {
                   </div>
                   <div>
                     <p className="text-xs text-zinc-500">Abonos aplicados</p>
-                    <p className="mt-1 font-display text-lg font-semibold">
+                    <p className="mt-1 font-display text-lg font-semibold text-teal-700 dark:text-teal-400">
                       <MoneyText cents={activeEntry.statement.paymentsAppliedCents} />
                     </p>
                   </div>
@@ -383,11 +383,13 @@ export const CardsView: React.FC = () => {
                                 <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">{tx.concept}</p>
                                 <p className="text-zinc-500 dark:text-zinc-400">
                                   {formatDateDMY(tx.date)} ·{' '}
-                                  {isPayment
-                                    ? 'Abono / Reembolso'
-                                    : tx.type === 'cuota_tarjeta'
-                                      ? 'Cuota registrada'
-                                      : 'Compra'}
+                                  {tx.type === 'pago_tarjeta'
+                                    ? 'Pago aplicado (resta saldo)'
+                                    : tx.type === 'ingreso'
+                                      ? 'Reembolso / crédito (resta saldo)'
+                                      : tx.type === 'cuota_tarjeta'
+                                        ? 'Cuota registrada'
+                                        : 'Compra'}
                                   {tx.status === 'planificado' ? ' · Planificado' : ' · Realizado'}
                                 </p>
                               </div>

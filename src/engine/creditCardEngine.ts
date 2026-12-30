@@ -61,6 +61,27 @@ function getEffectiveTxDate(tx: Transaction): string {
 }
 
 /**
+ * Tipos de transacción que SÍ representan cargos reales en una tarjeta de crédito.
+ * Excluye explícitamente pago_tarjeta, transferencia, movimiento_planificado,
+ * aporte_ahorro, retiro_ahorro, gasto_desde_ahorro e ingreso.
+ */
+const CARD_CHARGE_TYPES = new Set<Transaction['type']>([
+  'gasto',
+  'cuota_tarjeta',
+  'cuota_prestamo',
+  'suscripcion',
+  'servicio',
+  'ajuste',
+]);
+
+function isCardChargeTransaction(tx: Transaction): boolean {
+  if (tx.origin === 'credit_card_statement') return false;
+  if (!CARD_CHARGE_TYPES.has(tx.type)) return false;
+  if (tx.type === 'ajuste' && tx.paymentMethod === 'ingreso') return false;
+  return true;
+}
+
+/**
  * Calcula la fecha de apertura efectiva de referencia para tarjetas usando
  * GREATEST(opening_date, initial_date) por cuenta activa (toma la más temprana entre cuentas activas).
  * Si ninguna cuenta activa tiene fecha definida, usa liquidityStartDate como respaldo.
@@ -262,6 +283,7 @@ function computeUnpaidPreviousCycleRemainderCents(
       if (tx.status === 'realizado') prevPaidRealized += tx.amountCents;
       continue;
     }
+    if (!isCardChargeTransaction(tx)) continue;
     prevCycleTxs.push(tx);
   }
 
@@ -382,8 +404,9 @@ export function computeCreditCardStatement(
     const txDate = getEffectiveTxDate(tx);
     const effectiveCycle = tx.creditCardCycleKey || resolveCardCycleKey(card, txDate);
 
-    if (tx.type === 'pago_tarjeta') {
-      // Un pago se aplica al ciclo si coincide su clave o si cayó dentro de la ventana corte -> vencimiento (+5 días gracia)
+    if (tx.type === 'pago_tarjeta' || tx.origin === 'credit_card_statement') {
+      // Un pago realizado resta del saldo del ciclo; un pago planificado es solo proyección de liquidez y nunca altera la deuda
+      if (tx.status !== 'realizado' || tx.type !== 'pago_tarjeta') continue;
       const isMatchingCycle = tx.creditCardCycleKey
         ? tx.creditCardCycleKey === cycleKey
         : compareISO(txDate, periodStart) >= 0 && compareISO(txDate, addDaysISO(dueDate, 5)) <= 0;
@@ -397,7 +420,8 @@ export function computeCreditCardStatement(
     }
 
     if (tx.type === 'ingreso') {
-      // Reembolso o nota de crédito a tarjeta
+      // Reembolso o nota de crédito a tarjeta: solo los realizados restan deuda
+      if (tx.status !== 'realizado') continue;
       if (isInitialBalanceCycle && effectiveCycle < cycleKey) {
         previousPaymentsForInitialCents += tx.amountCents;
       } else if (effectiveCycle === cycleKey) {
@@ -407,6 +431,9 @@ export function computeCreditCardStatement(
       }
       continue;
     }
+
+    // Permitir únicamente cargos reales de tarjeta (nunca pagos, transferencias ni proyecciones de liquidez)
+    if (!isCardChargeTransaction(tx)) continue;
 
     // Compras y cuotas con tarjeta acotadas estrictamente al ciclo (sin arrastre infinito de ciclos previos)
     if (effectiveCycle === cycleKey) {

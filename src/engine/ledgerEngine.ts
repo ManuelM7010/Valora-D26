@@ -119,9 +119,13 @@ export function buildMonthlyLedgerEntries(params: {
     }
 
     const isCard =
-      tx.paymentMethod === 'tarjeta_credito' ||
-      tx.type === 'cuota_tarjeta' ||
-      (Boolean(tx.creditCardId) && tx.type !== 'pago_tarjeta' && tx.type !== 'ingreso');
+      tx.type !== 'pago_tarjeta' &&
+      tx.type !== 'ingreso' &&
+      tx.type !== 'transferencia' &&
+      tx.origin !== 'credit_card_statement' &&
+      (tx.paymentMethod === 'tarjeta_credito' ||
+        tx.type === 'cuota_tarjeta' ||
+        Boolean(tx.creditCardId));
 
     entries.push({
       id: tx.id,

@@ -566,7 +566,7 @@ export const DashboardView: React.FC = () => {
                       <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                         {formatDateDMY(entry.date)} ·{' '}
                         {entry.rowKind === 'planned_card_payment'
-                          ? 'Pago TDC · Planificado'
+                          ? 'Pago TDC · Planificado (flujo banco)'
                           : entry.rowKind === 'planned_commitment'
                             ? `Planificado · Compromiso${entry.isCreditCard ? ' (TDC)' : ''}`
                             : `${TRANSACTION_TYPE_LABELS[entry.type]}${
