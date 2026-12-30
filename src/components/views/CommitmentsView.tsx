@@ -1,7 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { Ban, CalendarClock, CheckCircle2, CreditCard, Edit3, Landmark, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useValora } from '../../context/ValoraContext';
-import { reconcileCommitmentsForMonth } from '../../engine';
+import {
+  getEffectivePaidInstallments,
+  getHistoricalInstallmentsBase,
+  getRealizedPaymentsFrom2027Count,
+  reconcileCommitmentsForMonth,
+} from '../../engine';
 import {
   COMMITMENT_KIND_LABELS,
   PAYMENT_METHOD_LABELS,
@@ -334,6 +339,9 @@ export const CommitmentsView: React.FC = () => {
                           {COMMITMENT_KIND_LABELS[c.kind]}
                           {c.provider ? ` · ${c.provider}` : ''}
                           {rec.installmentLabel ? ` · ${rec.installmentLabel}` : ''}
+                          {!c.isIndefinite && c.totalInstallments != null && c.totalInstallments > 0
+                            ? ` · Base hist. ${getHistoricalInstallmentsBase(c, data.commitmentPayments)}`
+                            : ''}
                         </p>
                         <p
                           className={`mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium ${
@@ -722,7 +730,7 @@ export const CommitmentsView: React.FC = () => {
                 />
               </div>
               <div>
-                <label className={LABEL_CLASS}>Cuotas pagadas</label>
+                <label className={LABEL_CLASS}>Cuotas pagadas (base ≤ 12/2026)</label>
                 <input
                   type="number"
                   min={0}
@@ -731,6 +739,30 @@ export const CommitmentsView: React.FC = () => {
                   className={`${INPUT_CLASS} font-mono`}
                 />
               </div>
+            </div>
+          )}
+
+          {editing && !editing.isIndefinite && editing.totalInstallments != null && editing.totalInstallments > 0 && (
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 p-3.5 text-xs space-y-1">
+              <p className="font-medium text-zinc-800 dark:text-zinc-200">Referencia histórica</p>
+              <p className="text-zinc-600 dark:text-zinc-400">
+                Base previa a 2027:{' '}
+                <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                  {getHistoricalInstallmentsBase(editing, data.commitmentPayments)}
+                </span>{' '}
+                · Realizadas desde 01/2027:{' '}
+                <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                  {getRealizedPaymentsFrom2027Count(editing.id, data.commitmentPayments)}
+                </span>{' '}
+                · Avance efectivo:{' '}
+                <span className="font-mono font-semibold text-teal-700 dark:text-teal-400">
+                  {getEffectivePaidInstallments(editing, data.commitmentPayments)}/{editing.totalInstallments}
+                </span>
+              </p>
+              <p className="text-[11px] text-zinc-500">
+                Las cuotas históricas (≤ 11/2026 o previas a la apertura efectiva) son solo referencia y están excluidas
+                del flujo de caja y cierre mensual.
+              </p>
             </div>
           )}
 

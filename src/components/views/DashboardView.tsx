@@ -513,7 +513,9 @@ export const DashboardView: React.FC = () => {
                   <div className="min-w-0">
                     <p className="text-sm font-medium truncate">{rec.commitment.title}</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Vence {formatDateDMY(rec.dueDate)} ·{' '}
+                      Vence {formatDateDMY(rec.dueDate)}
+                      {rec.installmentLabel ? ` · ${rec.installmentLabel}` : ''}
+                      {' · '}
                       <span
                         className={
                           rec.status === 'vencido'
@@ -576,6 +578,9 @@ export const DashboardView: React.FC = () => {
                                     ? ' · Planificado'
                                     : ''
                               }`}
+                        {entry.installmentNumber && entry.totalInstallments
+                          ? ` · Cuota ${entry.installmentNumber}/${entry.totalInstallments}`
+                          : ''}
                       </p>
                     </div>
                     <MoneyText

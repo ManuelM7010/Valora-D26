@@ -12,12 +12,18 @@ import type {
   Transaction,
 } from '../types/domain';
 import { compareISO, cycleKeyFromYearMonth, getTodayISO, isSameMonth, parseISODate, toISODate } from '../utils/date';
-import { computeSavingsBalanceCents, computeTotalLiquidityCents } from './cashFlowEngine';
+import {
+  computeSavingsBalanceCents,
+  computeTotalLiquidityCents,
+  getEffectiveAccountOpeningDate,
+} from './cashFlowEngine';
 import {
   findCommitmentPaymentForPeriod,
   getCommitmentRoutingLabel,
+  getEffectivePaidInstallments,
   getMatchedCommitmentTransactions,
   getScheduledInstallmentNumber,
+  HISTORICAL_COMMITMENT_CUTOFF_DATE,
   isCommitmentActiveInMonth,
   isCreditCardCommitment,
   periodMonthFromYearMonth,
@@ -63,7 +69,8 @@ export function reconcileCommitmentsForMonth(
       year,
       month,
       transactions,
-      cardCycleKey
+      cardCycleKey,
+      paymentRecord
     );
 
     const activeInMonth = isCommitmentActiveInMonth(
@@ -71,31 +78,33 @@ export function reconcileCommitmentsForMonth(
       year,
       month,
       paymentRecord,
-      matched
+      matched,
+      commitmentPayments
     );
     if (!activeInMonth) continue;
 
     const routingLabel = getCommitmentRoutingLabel(commitment, dueDay);
+    const effectivePaid = getEffectivePaidInstallments(commitment, commitmentPayments);
     const isCompleted =
       !commitment.isIndefinite &&
       commitment.totalInstallments != null &&
       commitment.totalInstallments > 0 &&
-      commitment.paidInstallments >= commitment.totalInstallments;
+      (commitment.paidInstallments >= commitment.totalInstallments ||
+        effectivePaid >= commitment.totalInstallments);
 
-    const scheduledInst = getScheduledInstallmentNumber(commitment, year, month);
+    const scheduledInst = getScheduledInstallmentNumber(commitment, year, month, commitmentPayments);
     let installmentLabel: string | null = null;
     if (commitment.isIndefinite) {
       installmentLabel = 'Indefinido';
     } else if (commitment.totalInstallments != null && commitment.totalInstallments > 0) {
       const displayNum =
-        paymentRecord?.status === 'realizado'
-          ? Math.min(commitment.paidInstallments, commitment.totalInstallments)
-          : scheduledInst != null
-            ? Math.min(scheduledInst, commitment.totalInstallments)
-            : commitment.paidInstallments;
-      installmentLabel = isCompleted
-        ? `Completado (${commitment.totalInstallments}/${commitment.totalInstallments})`
-        : `Cuota ${displayNum}/${commitment.totalInstallments}`;
+        scheduledInst != null
+          ? Math.min(scheduledInst, commitment.totalInstallments)
+          : Math.min(effectivePaid, commitment.totalInstallments);
+      installmentLabel =
+        isCompleted && scheduledInst == null
+          ? `Completado (${commitment.totalInstallments}/${commitment.totalInstallments})`
+          : `Cuota ${displayNum}/${commitment.totalInstallments}`;
     }
 
     const expectedAmountCents = resolveCommitmentExpectedAmountCents(
@@ -266,9 +275,26 @@ export function buildMonthlyCloseSummary(
   const cycleKey = cycleKeyFromYearMonth(year, month);
   const monthEnd = toISODate(year, month, 31);
 
+  let earliestOpen: string | null = null;
+  for (const acc of accounts) {
+    if (!acc.isActive) continue;
+    const d = getEffectiveAccountOpeningDate(acc);
+    if (!d) continue;
+    if (!earliestOpen || compareISO(d, earliestOpen) < 0) earliestOpen = d;
+  }
+  const effectiveOpen = earliestOpen ?? (liquidityStartDate ? liquidityStartDate.slice(0, 10) : null);
+
   const monthReal = transactions.filter((tx) => {
     if (tx.status !== 'realizado') return false;
-    return isSameMonth(tx.realDate || tx.date, year, month);
+    const txDate = (tx.realDate || tx.date).slice(0, 10);
+    if (!isSameMonth(txDate, year, month)) return false;
+    const isCommitmentTx =
+      tx.origin === 'commitment' || Boolean(tx.commitmentId) || tx.type === 'cuota_prestamo';
+    if (isCommitmentTx) {
+      if (compareISO(txDate, HISTORICAL_COMMITMENT_CUTOFF_DATE) <= 0) return false;
+      if (effectiveOpen && compareISO(txDate, effectiveOpen) < 0) return false;
+    }
+    return true;
   });
 
   const totalIncomeCents = monthReal

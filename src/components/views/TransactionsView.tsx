@@ -109,6 +109,7 @@ export const TransactionsView: React.FC = () => {
 
     for (const entry of entries) {
       if (entry.status === 'cancelado' || entry.status === 'borrador') continue;
+      if (entry.isHistoricalCommitment) continue;
 
       if (entry.rowKind === 'planned_card_payment') {
         plannedCardPayments += entry.amountCents;
@@ -324,8 +325,8 @@ export const TransactionsView: React.FC = () => {
                     <tr
                       key={entry.id}
                       className={`hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors ${
-                        entry.status === 'cancelado'
-                          ? 'opacity-50'
+                        entry.status === 'cancelado' || entry.isHistoricalCommitment
+                          ? 'opacity-55'
                           : isPlannedCardPay
                             ? 'bg-indigo-50/25 dark:bg-indigo-950/15'
                             : isPlannedCommitment && entry.isCreditCard
@@ -353,9 +354,12 @@ export const TransactionsView: React.FC = () => {
                               {entry.isCommitmentOrigin && !isPlannedRow ? ' · Compromiso' : ''}
                               {cat ? ` · ${cat.name}` : ''}
                               {entry.subcategory ? ` / ${entry.subcategory}` : ''}
-                              {entry.plannedCommitment?.installmentNumber && entry.plannedCommitment?.totalInstallments
-                                ? ` · Cuota ${entry.plannedCommitment.installmentNumber}/${entry.plannedCommitment.totalInstallments}`
-                                : ''}
+                              {entry.installmentNumber && entry.totalInstallments
+                                ? ` · Cuota ${entry.installmentNumber}/${entry.totalInstallments}`
+                                : entry.plannedCommitment?.installmentNumber && entry.plannedCommitment?.totalInstallments
+                                  ? ` · Cuota ${entry.plannedCommitment.installmentNumber}/${entry.plannedCommitment.totalInstallments}`
+                                  : ''}
+                              {entry.isHistoricalCommitment ? ' · Histórico (fuera de flujo)' : ''}
                             </>
                           )}
                         </p>

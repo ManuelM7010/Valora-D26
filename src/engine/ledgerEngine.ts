@@ -10,10 +10,13 @@ import type {
   TransactionStatus,
   TransactionType,
 } from '../types/domain';
-import { compareISO, isSameMonth } from '../utils/date';
+import { compareISO, isSameMonth, parseISODate } from '../utils/date';
+import { getEffectiveAccountOpeningDate } from './cashFlowEngine';
 import {
   buildProjectedCommitmentsForMonth,
   COMMITMENT_PROJECTION_START_DATE,
+  getScheduledInstallmentNumber,
+  HISTORICAL_COMMITMENT_CUTOFF_DATE,
   mapCommitmentKindToTxType,
   periodMonthFromYearMonth,
 } from './commitmentProjection';
@@ -37,6 +40,9 @@ export interface MonthlyLedgerEntry {
   subcategory: string | null;
   origin: string | null;
   externalRef: string | null;
+  installmentNumber?: number | null;
+  totalInstallments?: number | null;
+  isHistoricalCommitment?: boolean;
   transaction?: Transaction;
   plannedCommitment?: ProjectedCommitmentItem;
   plannedCardPayment?: ProjectedCardPaymentItem;
@@ -88,9 +94,28 @@ export function buildMonthlyLedgerEntries(params: {
   const catMap = new Map(categories.map((c) => [c.id, c]));
   const commitMap = new Map(commitments.map((c) => [c.id, c]));
 
+  let earliestAccountOpen: string | null = null;
+  if (accounts && accounts.length > 0) {
+    for (const acc of accounts) {
+      if (!acc.isActive) continue;
+      const d = getEffectiveAccountOpeningDate(acc);
+      if (!d) continue;
+      if (!earliestAccountOpen || compareISO(d, earliestAccountOpen) < 0) earliestAccountOpen = d;
+    }
+  }
+  if (!earliestAccountOpen && liquidityStartDate) {
+    earliestAccountOpen = liquidityStartDate.slice(0, 10);
+  }
+
   const monthLinkedTxIds = new Set<string>();
+  const linkedPeriodByTxId = new Map<string, string>();
+  const linkedCommitmentIdByTxId = new Map<string, string>();
   const periodPrefix = periodMonth.slice(0, 7);
   for (const cp of commitmentPayments) {
+    if (cp.transactionId) {
+      linkedPeriodByTxId.set(cp.transactionId, cp.periodMonth);
+      linkedCommitmentIdByTxId.set(cp.transactionId, cp.commitmentId);
+    }
     if (cp.periodMonth.slice(0, 7) === periodPrefix && cp.transactionId) {
       monthLinkedTxIds.add(cp.transactionId);
     }
@@ -127,6 +152,22 @@ export function buildMonthlyLedgerEntries(params: {
         tx.type === 'cuota_tarjeta' ||
         Boolean(tx.creditCardId));
 
+    const isCommitmentOrigin =
+      tx.origin === 'commitment' || Boolean(tx.commitmentId) || monthLinkedTxIds.has(tx.id);
+    const resolvedCommitmentId = tx.commitmentId || linkedCommitmentIdByTxId.get(tx.id) || null;
+    const commitment = resolvedCommitmentId ? commitMap.get(resolvedCommitmentId) : undefined;
+    const refPeriod = linkedPeriodByTxId.get(tx.id) || effectiveDate;
+    const refYM = parseISODate(refPeriod.slice(0, 10));
+    const installmentNumber = commitment
+      ? getScheduledInstallmentNumber(commitment, refYM.year, refYM.month, commitmentPayments)
+      : null;
+    const totalInstallments =
+      commitment && !commitment.isIndefinite ? commitment.totalInstallments : null;
+    const isHistoricalCommitment =
+      (isCommitmentOrigin || tx.type === 'cuota_prestamo') &&
+      (compareISO(effectiveDate, HISTORICAL_COMMITMENT_CUTOFF_DATE) <= 0 ||
+        (Boolean(earliestAccountOpen) && compareISO(effectiveDate, earliestAccountOpen!) < 0));
+
     entries.push({
       id: tx.id,
       rowKind: 'transaction',
@@ -136,8 +177,7 @@ export function buildMonthlyLedgerEntries(params: {
       status: tx.status,
       amountCents: tx.amountCents,
       isCreditCard: isCard,
-      isCommitmentOrigin:
-        tx.origin === 'commitment' || Boolean(tx.commitmentId) || monthLinkedTxIds.has(tx.id),
+      isCommitmentOrigin,
       paymentMethod: tx.paymentMethod,
       accountId: tx.accountId,
       creditCardId: tx.creditCardId,
@@ -146,6 +186,9 @@ export function buildMonthlyLedgerEntries(params: {
       subcategory: tx.subcategory,
       origin: tx.origin,
       externalRef: tx.externalRef,
+      installmentNumber,
+      totalInstallments,
+      isHistoricalCommitment,
       transaction: tx,
     });
   }
@@ -162,6 +205,15 @@ export function buildMonthlyLedgerEntries(params: {
     );
 
     for (const item of projectedCommitments) {
+      // Garantía extra: nunca duplicar cuota pendiente si commitment_payments ya registra realizado/omitido para el periodo
+      const settledForPeriod = commitmentPayments.some(
+        (cp) =>
+          cp.commitmentId === item.commitmentId &&
+          cp.periodMonth.slice(0, 7) === item.periodMonth.slice(0, 7) &&
+          (cp.status === 'realizado' || cp.status === 'omitido')
+      );
+      if (settledForPeriod) continue;
+
       const mappedType = mapCommitmentKindToTxType(item.kind, item.isCreditCard);
       if (statusFilter !== 'all' && statusFilter !== 'planificado') continue;
       if (typeFilter !== 'all' && typeFilter !== mappedType) continue;
@@ -193,6 +245,9 @@ export function buildMonthlyLedgerEntries(params: {
         subcategory: null,
         origin: 'commitment',
         externalRef: null,
+        installmentNumber: item.installmentNumber,
+        totalInstallments: item.totalInstallments,
+        isHistoricalCommitment: false,
         plannedCommitment: item,
       });
     }

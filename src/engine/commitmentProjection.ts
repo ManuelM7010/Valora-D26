@@ -18,6 +18,7 @@ import {
 } from '../utils/date';
 
 export const COMMITMENT_PROJECTION_START_DATE = '2027-01-01';
+export const HISTORICAL_COMMITMENT_CUTOFF_DATE = '2026-11-30';
 
 export interface RecurringRuleGuard {
   commitmentId?: string | null;
@@ -137,28 +138,120 @@ function getFrequencyStepMonths(frequency: string): number | null {
 }
 
 /**
- * Devuelve el número de cuota programado (1..totalInstallments) para (year, month),
+ * Cuenta filas de commitment_payments en estado 'realizado' con period_month >= 2027-01-01.
+ */
+export function getRealizedPaymentsFrom2027Count(
+  commitmentId: string,
+  commitmentPayments: CommitmentPayment[] = []
+): number {
+  return commitmentPayments.filter(
+    (cp) =>
+      cp.commitmentId === commitmentId &&
+      cp.status === 'realizado' &&
+      cp.periodMonth.slice(0, 7) >= '2027-01'
+  ).length;
+}
+
+/**
+ * Base histórica acumulada previa a enero 2027 (N).
+ * - Trata commitments.paid_installments como el piso histórico previo a 2027-01 (ej. N = 5).
+ * - NUNCA suma paid_installments + paid_rows_count como cuotas históricas adicionales.
+ * - Si start_date < 2027-01-01 y el RPC ya incrementó paid_installments por encima del tope
+ *   posible pre-2027, descuenta las filas >= 2027-01-01 para evitar doble conteo.
+ */
+export function getHistoricalInstallmentsBase(
+  commitment: Commitment,
+  commitmentPayments: CommitmentPayment[] = []
+): number {
+  const rawPaid = Math.max(0, commitment.paidInstallments || 0);
+  if (commitment.isIndefinite) return rawPaid;
+
+  const step = getFrequencyStepMonths(commitment.frequency) || 1;
+  const realizedFrom2027 = getRealizedPaymentsFrom2027Count(commitment.id, commitmentPayments);
+
+  const startStr = commitment.startDate?.slice(0, 10);
+  if (startStr && startStr < COMMITMENT_PROJECTION_START_DATE) {
+    const start = parseISODate(startStr);
+    const pre2027Months = (2026 - start.year) * 12 + (12 - start.month);
+    if (pre2027Months >= 0) {
+      const maxPre2027 = Math.floor(pre2027Months / step) + 1;
+      if (rawPaid > maxPre2027 && realizedFrom2027 > 0) {
+        return Math.max(0, Math.min(maxPre2027, rawPaid - realizedFrom2027));
+      }
+    }
+  }
+
+  return rawPaid;
+}
+
+/**
+ * Total efectivo de cuotas pagadas (informativo): base histórica previa a 2027 + realizadas >= 2027-01-01.
+ */
+export function getEffectivePaidInstallments(
+  commitment: Commitment,
+  commitmentPayments: CommitmentPayment[] = []
+): number {
+  const base = getHistoricalInstallmentsBase(commitment, commitmentPayments);
+  const realizedFrom2027 = getRealizedPaymentsFrom2027Count(commitment.id, commitmentPayments);
+  const total = base + realizedFrom2027;
+  if (!commitment.isIndefinite && commitment.totalInstallments != null && commitment.totalInstallments > 0) {
+    return Math.min(commitment.totalInstallments, total);
+  }
+  return total;
+}
+
+/**
+ * Devuelve el número de cuota correlativo (1..totalInstallments) para (year, month),
  * o null si es indefinido o no aplica al mes.
+ * - Desde 2027-01 en adelante, ancla en max(2027-01, start_date) usando la base histórica N
+ *   (sin depender de que start_date figure en 2027-01-01):
+ *     2027-01 -> (N + 1)/total, 2027-02 -> (N + 2)/total, 2027-03 -> (N + 3)/total.
+ * - En meses históricos <= 2026-12, calcula en reversa respecto a N para referencia informativa.
  */
 export function getScheduledInstallmentNumber(
   commitment: Commitment,
   year: number,
-  month: number
+  month: number,
+  commitmentPayments: CommitmentPayment[] = []
 ): number | null {
   if (commitment.isIndefinite || commitment.totalInstallments == null || commitment.totalInstallments <= 0) {
     return null;
   }
-  const start = parseISODate(commitment.startDate);
-  const monthDiff = (year - start.year) * 12 + (month - start.month);
-  if (monthDiff < 0) return null;
 
   const step = getFrequencyStepMonths(commitment.frequency);
-  if (step === 0) {
-    return monthDiff === 0 ? 1 : null;
-  }
-  if (!step || monthDiff % step !== 0) return null;
+  const monthStart = toISODate(year, month, 1);
+  const monthEnd = toISODate(year, month, daysInMonth(year, month));
+  const startDate = commitment.startDate.slice(0, 10);
+  if (compareISO(startDate, monthEnd) > 0) return null;
 
-  return Math.floor(monthDiff / step) + 1;
+  if (step === 0) {
+    const start = parseISODate(startDate);
+    return start.year === year && start.month === month ? 1 : null;
+  }
+  if (!step) return null;
+
+  const baseN = getHistoricalInstallmentsBase(commitment, commitmentPayments);
+
+  // Meses >= 2027-01: numeración correlativa desde N + 1 (o 1 si inicia después de 2027-01)
+  if (compareISO(monthStart, COMMITMENT_PROJECTION_START_DATE) >= 0) {
+    const startsAfter2027 = compareISO(startDate, '2027-01-31') > 0;
+    const anchor = startsAfter2027 ? parseISODate(startDate) : { year: 2027, month: 1 };
+    const monthDiff = (year - anchor.year) * 12 + (month - anchor.month);
+    if (monthDiff < 0 || monthDiff % step !== 0) return null;
+
+    const seq = baseN + Math.floor(monthDiff / step) + 1;
+    if (seq < 1 || seq > commitment.totalInstallments) return null;
+    return seq;
+  }
+
+  // Meses históricos <= 2026-12: cálculo informativo hacia atrás desde base histórica N
+  const monthsBefore2027 = (2027 - year) * 12 + (1 - month);
+  if (monthsBefore2027 <= 0) return null;
+  if ((monthsBefore2027 - 1) % step !== 0) return null;
+
+  const histNum = baseN - Math.floor((monthsBefore2027 - 1) / step);
+  if (histNum < 1 || histNum > baseN || histNum > commitment.totalInstallments) return null;
+  return histNum;
 }
 
 export function matchesCommitmentFrequencyInMonth(
@@ -186,7 +279,8 @@ export function isCommitmentActiveInMonth(
   year: number,
   month: number,
   paymentRecord: CommitmentPayment | null = null,
-  matchedTransactions: Transaction[] = []
+  matchedTransactions: Transaction[] = [],
+  commitmentPayments: CommitmentPayment[] = []
 ): boolean {
   const hasMonthHistory = Boolean(paymentRecord) || matchedTransactions.length > 0;
   if (hasMonthHistory) return true;
@@ -222,7 +316,7 @@ export function isCommitmentActiveInMonth(
     if (commitment.paidInstallments >= commitment.totalInstallments) {
       return false;
     }
-    const scheduledIndex = getScheduledInstallmentNumber(commitment, year, month);
+    const scheduledIndex = getScheduledInstallmentNumber(commitment, year, month, commitmentPayments);
     if (scheduledIndex == null || scheduledIndex > commitment.totalInstallments) {
       return false;
     }
@@ -336,7 +430,7 @@ export function buildProjectedCommitmentsForMonth(
       paymentRecord
     );
 
-    if (!isCommitmentActiveInMonth(commitment, year, month, paymentRecord, matchedTxs)) {
+    if (!isCommitmentActiveInMonth(commitment, year, month, paymentRecord, matchedTxs, commitmentPayments)) {
       continue;
     }
 
@@ -356,7 +450,7 @@ export function buildProjectedCommitmentsForMonth(
       continue;
     }
 
-    const installmentNumber = getScheduledInstallmentNumber(commitment, year, month);
+    const installmentNumber = getScheduledInstallmentNumber(commitment, year, month, commitmentPayments);
 
     items.push({
       commitmentId: commitment.id,

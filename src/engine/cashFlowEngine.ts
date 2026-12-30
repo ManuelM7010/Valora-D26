@@ -13,6 +13,7 @@ import { compareISO, daysInMonth, formatShortDM, getTodayISO, toISODate } from '
 import {
   buildProjectedCommitmentsForMonth,
   COMMITMENT_PROJECTION_START_DATE,
+  HISTORICAL_COMMITMENT_CUTOFF_DATE,
   type RecurringRuleGuard,
 } from './commitmentProjection';
 import { buildProjectedCardPaymentsForMonth } from './creditCardEngine';
@@ -96,6 +97,37 @@ export function getEffectiveAccountOpeningDate(account: Account): string | null 
 }
 
 /**
+ * Retorna true si una transacción corresponde a una cuota/compromiso histórico
+ * (<= 2026-11-30 o anterior a la fecha de apertura efectiva de la cuenta),
+ * debiendo excluirse completamente de flujos, totales proyectados y running_cents.
+ */
+function isExcludedHistoricalCommitmentTx(
+  tx: Transaction,
+  txDate: string,
+  effectiveOpenDate: string | null
+): boolean {
+  const isCommitmentTx =
+    tx.origin === 'commitment' || Boolean(tx.commitmentId) || tx.type === 'cuota_prestamo';
+  if (!isCommitmentTx) return false;
+  if (compareISO(txDate, HISTORICAL_COMMITMENT_CUTOFF_DATE) <= 0) return true;
+  if (effectiveOpenDate && compareISO(txDate, effectiveOpenDate) < 0) return true;
+  return false;
+}
+
+function getEarliestActiveAccountOpeningDate(
+  activeAccounts: Account[],
+  liquidityStartDate?: string | null
+): string | null {
+  let earliest: string | null = null;
+  for (const acc of activeAccounts) {
+    const d = getEffectiveAccountOpeningDate(acc);
+    if (!d) continue;
+    if (!earliest || compareISO(d, earliest) < 0) earliest = d;
+  }
+  return earliest ?? normalizeISODate(liquidityStartDate);
+}
+
+/**
  * Devuelve true si la cuenta ya está abierta al cierre de un período dado (monthEnd >= effectiveOpeningDate).
  */
 export function isAccountOpenAsOf(account: Account, asOfDate: string): boolean {
@@ -126,6 +158,7 @@ export function computeAccountBalanceCents(
     if (tx.status !== 'realizado') continue;
     const txDate = normalizeISODate(tx.realDate || tx.date);
     if (!txDate) continue;
+    if (isExcludedHistoricalCommitmentTx(tx, txDate, effectiveOpen)) continue;
     if (compareISO(txDate, effectiveOpen) < 0) continue;
     if (compareISO(txDate, cutoff) > 0) continue;
 
@@ -173,11 +206,13 @@ export function computeTotalLiquidityCents(
   }
 
   const effectiveStart = normalizeISODate(liquidityStartDate);
+  const earliestAccountOpen = getEarliestActiveAccountOpeningDate(activeAccounts, liquidityStartDate);
 
   for (const tx of transactions) {
     if (tx.status !== 'realizado') continue;
     const txDate = normalizeISODate(tx.realDate || tx.date);
     if (!txDate) continue;
+    if (isExcludedHistoricalCommitmentTx(tx, txDate, earliestAccountOpen)) continue;
     if (compareISO(txDate, cutoff) > 0) continue;
     if (effectiveStart && compareISO(txDate, effectiveStart) < 0) continue;
 
@@ -224,10 +259,13 @@ export function computeRpcOpeningCentsForMonth(
     }
   }
 
+  const earliestAccountOpen = getEarliestActiveAccountOpeningDate(activeAccounts, liquidityStartDate);
+
   for (const tx of transactions) {
     if (tx.status !== 'realizado') continue;
     const txDate = normalizeISODate(tx.realDate || tx.date);
     if (!txDate) continue;
+    if (isExcludedHistoricalCommitmentTx(tx, txDate, earliestAccountOpen)) continue;
     if (compareISO(txDate, monthStart) >= 0) continue;
     if (effectiveStart && compareISO(txDate, effectiveStart) < 0) continue;
 
@@ -326,11 +364,14 @@ export function buildDailyCashFlow(
 
   let openingProjected = openingBalance;
 
+  const earliestAccountOpen = getEarliestActiveAccountOpeningDate(activeAccounts, liquidityStartDate);
+
   // Acumular movimientos previos a firstDay solo para cuentas ya abiertas antes de firstDay
   for (const tx of transactions) {
     if (tx.status === 'cancelado' || tx.status === 'borrador') continue;
     const txDate = normalizeISODate(tx.status === 'realizado' ? tx.realDate || tx.date : tx.expectedDate || tx.date);
     if (!txDate) continue;
+    if (isExcludedHistoricalCommitmentTx(tx, txDate, earliestAccountOpen)) continue;
     if (effectiveStart && compareISO(txDate, effectiveStart) < 0) continue;
     if (compareISO(txDate, firstDay) >= 0) continue;
 
@@ -352,6 +393,7 @@ export function buildDailyCashFlow(
     if (tx.status === 'cancelado' || tx.status === 'borrador') continue;
     const txDate = normalizeISODate(tx.status === 'realizado' ? tx.realDate || tx.date : tx.expectedDate || tx.date);
     if (!txDate || !txDate.startsWith(monthPrefix)) continue;
+    if (isExcludedHistoricalCommitmentTx(tx, txDate, earliestAccountOpen)) continue;
     if (effectiveStart && compareISO(txDate, effectiveStart) < 0) continue;
 
     if (tx.accountId) {
