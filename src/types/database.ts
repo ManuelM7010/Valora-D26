@@ -34,8 +34,10 @@ export interface DbAccountRow {
   name: string;
   type: DbAccountType;
   bank_name: string | null;
-  initial_balance_cents: number;
-  initial_date: string;
+  initial_balance_cents: number | null;
+  opening_balance_usd?: number | string | null;
+  initial_date: string | null;
+  opening_date?: string | null;
   color: string | null;
   is_active: boolean;
   created_at: string;

@@ -64,20 +64,59 @@ export function getLiquidityDeltaCents(tx: Transaction): number {
   return 0;
 }
 
+function normalizeISODate(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const clean = raw.trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(clean) ? clean : null;
+}
+
 /**
- * Calcula el saldo actual real de una cuenta específica hasta una fecha de corte inclusive.
+ * Fecha de apertura efectiva por cuenta: GREATEST(opening_date, initial_date).
+ * Si solo existe una, retorna esa; si ambas son null/vacías, retorna null
+ * (y la cuenta no aporta saldo inicial).
+ */
+export function getEffectiveAccountOpeningDate(account: Account): string | null {
+  const opening = normalizeISODate(account.openingDate);
+  const initial = normalizeISODate(account.initialDate);
+  if (opening && initial) {
+    return compareISO(opening, initial) >= 0 ? opening : initial;
+  }
+  return opening || initial || null;
+}
+
+/**
+ * Devuelve true si la cuenta ya está abierta al cierre de un período dado (monthEnd >= effectiveOpeningDate).
+ */
+export function isAccountOpenAsOf(account: Account, asOfDate: string): boolean {
+  const effectiveOpen = getEffectiveAccountOpeningDate(account);
+  if (!effectiveOpen) return false;
+  const cutoff = normalizeISODate(asOfDate);
+  if (!cutoff) return false;
+  return compareISO(cutoff, effectiveOpen) >= 0;
+}
+
+/**
+ * Calcula el saldo real de una cuenta específica hasta una fecha de corte inclusive (ej. month_end).
+ * Si la fecha de apertura efectiva es null o posterior a asOfDate, retorna 0.
  */
 export function computeAccountBalanceCents(
   account: Account,
   transactions: Transaction[],
   asOfDate: string = getTodayISO()
 ): number {
+  const effectiveOpen = getEffectiveAccountOpeningDate(account);
+  const cutoff = normalizeISODate(asOfDate);
+  if (!effectiveOpen || !cutoff || compareISO(cutoff, effectiveOpen) < 0) {
+    return 0;
+  }
+
   let balance = account.initialBalanceCents;
   for (const tx of transactions) {
     if (tx.status !== 'realizado') continue;
-    const txDate = (tx.realDate || tx.date).slice(0, 10);
-    if (compareISO(txDate, account.initialDate.slice(0, 10)) < 0) continue;
-    if (compareISO(txDate, asOfDate.slice(0, 10)) > 0) continue;
+    const txDate = normalizeISODate(tx.realDate || tx.date);
+    if (!txDate) continue;
+    if (compareISO(txDate, effectiveOpen) < 0) continue;
+    if (compareISO(txDate, cutoff) > 0) continue;
 
     if (tx.type === 'transferencia') {
       if (tx.accountId === account.id) balance -= tx.amountCents;
@@ -96,7 +135,9 @@ export function computeAccountBalanceCents(
 }
 
 /**
- * Calcula el saldo real consolidado de todas las cuentas activas hasta una fecha dada.
+ * Calcula el saldo real consolidado de todas las cuentas activas hasta asOfDate (ej. month_end).
+ * Respeta estrictamente la fecha de apertura efectiva de cada cuenta y el liquidityStartDate opcional.
+ * Las transacciones con status = 'cancelado' o 'borrador' se ignoran siempre.
  */
 export function computeTotalLiquidityCents(
   accounts: Account[],
@@ -104,18 +145,92 @@ export function computeTotalLiquidityCents(
   asOfDate: string = getTodayISO(),
   liquidityStartDate?: string | null
 ): number {
+  const cutoff = normalizeISODate(asOfDate);
+  if (!cutoff) return 0;
+
   const activeAccounts = accounts.filter((a) => a.isActive);
-  let total = activeAccounts.reduce((acc, a) => acc + a.initialBalanceCents, 0);
-  const effectiveStart = liquidityStartDate?.slice(0, 10) || null;
+  const openDatesById = new Map<string, string>();
+  let total = 0;
+
+  for (const acc of activeAccounts) {
+    const effectiveOpen = getEffectiveAccountOpeningDate(acc);
+    if (!effectiveOpen) continue;
+    openDatesById.set(acc.id, effectiveOpen);
+    if (compareISO(cutoff, effectiveOpen) >= 0) {
+      total += acc.initialBalanceCents;
+    }
+  }
+
+  const effectiveStart = normalizeISODate(liquidityStartDate);
 
   for (const tx of transactions) {
     if (tx.status !== 'realizado') continue;
-    const txDate = (tx.realDate || tx.date).slice(0, 10);
+    const txDate = normalizeISODate(tx.realDate || tx.date);
+    if (!txDate) continue;
+    if (compareISO(txDate, cutoff) > 0) continue;
     if (effectiveStart && compareISO(txDate, effectiveStart) < 0) continue;
-    if (compareISO(txDate, asOfDate.slice(0, 10)) > 0) continue;
+
+    if (tx.accountId) {
+      const accOpen = openDatesById.get(tx.accountId);
+      if (!accOpen || compareISO(cutoff, accOpen) < 0 || compareISO(txDate, accOpen) < 0) {
+        continue;
+      }
+    }
+
     total += getLiquidityDeltaCents(tx);
   }
   return total;
+}
+
+/**
+ * Calcula p_opening_cents para la RPC public.project_month_cashflow(p_user_id, p_month_start, p_opening_cents).
+ * - Si month_end < fecha_apertura_efectiva de una cuenta: esa cuenta aporta 0.
+ * - Si fecha_apertura_efectiva <= month_end: suma su saldo inicial más los movimientos previos al inicio del mes
+ *   (excluyendo siempre status = 'cancelado' y 'borrador').
+ */
+export function computeRpcOpeningCentsForMonth(
+  year: number,
+  month: number,
+  accounts: Account[],
+  transactions: Transaction[],
+  liquidityStartDate?: string | null
+): number {
+  const numDays = daysInMonth(year, month);
+  const monthStart = toISODate(year, month, 1);
+  const monthEnd = toISODate(year, month, numDays);
+  const effectiveStart = normalizeISODate(liquidityStartDate);
+
+  const activeAccounts = accounts.filter((a) => a.isActive);
+  const openDatesById = new Map<string, string>();
+  let openingCents = 0;
+
+  for (const acc of activeAccounts) {
+    const effectiveOpen = getEffectiveAccountOpeningDate(acc);
+    if (!effectiveOpen) continue;
+    openDatesById.set(acc.id, effectiveOpen);
+    if (compareISO(monthEnd, effectiveOpen) >= 0) {
+      openingCents += acc.initialBalanceCents;
+    }
+  }
+
+  for (const tx of transactions) {
+    if (tx.status !== 'realizado') continue;
+    const txDate = normalizeISODate(tx.realDate || tx.date);
+    if (!txDate) continue;
+    if (compareISO(txDate, monthStart) >= 0) continue;
+    if (effectiveStart && compareISO(txDate, effectiveStart) < 0) continue;
+
+    if (tx.accountId) {
+      const accOpen = openDatesById.get(tx.accountId);
+      if (!accOpen || compareISO(monthEnd, accOpen) < 0 || compareISO(txDate, accOpen) < 0) {
+        continue;
+      }
+    }
+
+    openingCents += getLiquidityDeltaCents(tx);
+  }
+
+  return openingCents;
 }
 
 /**
@@ -139,6 +254,10 @@ export function computeSavingsBalanceCents(
 
 /**
  * Construye la serie diaria de flujo de caja (real vs proyectado) para un mes determinado.
+ * - Cuentas cuya fecha de apertura efectiva es null o posterior a month_end aportan 0 todo el mes.
+ * - Cuentas abiertas antes de month_start suman su saldo inicial en la apertura del día 1.
+ * - Cuentas cuya fecha de apertura efectiva cae dentro del mes suman su saldo inicial exactamente ese día.
+ * - Transacciones con status = 'cancelado' o 'borrador' se excluyen siempre.
  */
 export function buildDailyCashFlow(
   year: number,
@@ -149,6 +268,7 @@ export function buildDailyCashFlow(
 ): {
   points: DailyCashFlowPoint[];
   openingBalanceCents: number;
+  rpcOpeningCents: number;
   closingRealBalanceCents: number;
   closingProjectedBalanceCents: number;
   totalRealIncomeCents: number;
@@ -160,31 +280,71 @@ export function buildDailyCashFlow(
 } {
   const numDays = daysInMonth(year, month);
   const firstDay = toISODate(year, month, 1);
+  const monthEnd = toISODate(year, month, numDays);
+  const monthPrefix = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
   const activeAccounts = accounts.filter((a) => a.isActive);
-  const effectiveStart = liquidityStartDate?.slice(0, 10) || null;
+  const effectiveStart = normalizeISODate(liquidityStartDate);
 
-  // Saldo de apertura al día 1 del mes (incluye realizados previos + base inicial)
-  let openingBalance = activeAccounts.reduce((sum, a) => sum + a.initialBalanceCents, 0);
+  const openDatesById = new Map<string, string>();
+  const openingInjectionsByDay = new Map<string, number>();
+
+  // Saldo de apertura al día 1 (solo cuentas abiertas estrictamente antes de firstDay)
+  let openingBalance = 0;
+
+  for (const acc of activeAccounts) {
+    const effectiveOpen = getEffectiveAccountOpeningDate(acc);
+    if (!effectiveOpen) continue;
+    openDatesById.set(acc.id, effectiveOpen);
+
+    if (compareISO(effectiveOpen, firstDay) < 0) {
+      openingBalance += acc.initialBalanceCents;
+    } else if (compareISO(effectiveOpen, monthEnd) <= 0) {
+      // Cae dentro del mes seleccionado: se incorpora en su fecha efectiva exacta
+      openingInjectionsByDay.set(
+        effectiveOpen,
+        (openingInjectionsByDay.get(effectiveOpen) ?? 0) + acc.initialBalanceCents
+      );
+    }
+    // Si effectiveOpen > monthEnd: aporta 0 en este mes
+  }
+
   let openingProjected = openingBalance;
 
+  // Acumular movimientos previos a firstDay solo para cuentas ya abiertas antes de firstDay
   for (const tx of transactions) {
     if (tx.status === 'cancelado' || tx.status === 'borrador') continue;
-    const txDate = (tx.status === 'realizado' ? tx.realDate || tx.date : tx.expectedDate || tx.date).slice(0, 10);
+    const txDate = normalizeISODate(tx.status === 'realizado' ? tx.realDate || tx.date : tx.expectedDate || tx.date);
+    if (!txDate) continue;
     if (effectiveStart && compareISO(txDate, effectiveStart) < 0) continue;
-    if (compareISO(txDate, firstDay) < 0) {
-      const delta = getLiquidityDeltaCents(tx);
-      if (tx.status === 'realizado') openingBalance += delta;
-      openingProjected += delta;
+    if (compareISO(txDate, firstDay) >= 0) continue;
+
+    if (tx.accountId) {
+      const accOpen = openDatesById.get(tx.accountId);
+      if (!accOpen || compareISO(accOpen, firstDay) >= 0 || compareISO(txDate, accOpen) < 0) {
+        continue;
+      }
     }
+
+    const delta = getLiquidityDeltaCents(tx);
+    if (tx.status === 'realizado') openingBalance += delta;
+    openingProjected += delta;
   }
 
   // Agrupar transacciones del mes por día efectivo
   const byDay = new Map<string, Transaction[]>();
   for (const tx of transactions) {
     if (tx.status === 'cancelado' || tx.status === 'borrador') continue;
-    const txDate = (tx.status === 'realizado' ? tx.realDate || tx.date : tx.expectedDate || tx.date).slice(0, 10);
-    const prefix = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
-    if (!txDate.startsWith(prefix)) continue;
+    const txDate = normalizeISODate(tx.status === 'realizado' ? tx.realDate || tx.date : tx.expectedDate || tx.date);
+    if (!txDate || !txDate.startsWith(monthPrefix)) continue;
+    if (effectiveStart && compareISO(txDate, effectiveStart) < 0) continue;
+
+    if (tx.accountId) {
+      const accOpen = openDatesById.get(tx.accountId);
+      if (!accOpen || compareISO(monthEnd, accOpen) < 0 || compareISO(txDate, accOpen) < 0) {
+        continue;
+      }
+    }
+
     const list = byDay.get(txDate) ?? [];
     list.push(tx);
     byDay.set(txDate, list);
@@ -202,6 +362,12 @@ export function buildDailyCashFlow(
 
   for (let d = 1; d <= numDays; d++) {
     const iso = toISODate(year, month, d);
+    const dayInjection = openingInjectionsByDay.get(iso) ?? 0;
+    if (dayInjection !== 0) {
+      runningReal += dayInjection;
+      runningProjected += dayInjection;
+    }
+
     const dayTxs = byDay.get(iso) ?? [];
 
     let realIncome = 0;
@@ -250,9 +416,18 @@ export function buildDailyCashFlow(
     });
   }
 
+  const rpcOpeningCents = computeRpcOpeningCentsForMonth(
+    year,
+    month,
+    accounts,
+    transactions,
+    liquidityStartDate
+  );
+
   return {
     points,
     openingBalanceCents: openingBalance,
+    rpcOpeningCents,
     closingRealBalanceCents: runningReal,
     closingProjectedBalanceCents: runningProjected,
     totalRealIncomeCents,

@@ -38,7 +38,8 @@ export interface Account {
   type: AccountType;
   bankName: string | null;
   initialBalanceCents: number;
-  initialDate: string;
+  initialDate: string | null;
+  openingDate?: string | null;
   color: string;
   isActive: boolean;
   createdAt: string;

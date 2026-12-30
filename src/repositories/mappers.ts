@@ -36,7 +36,7 @@ import type {
   Transaction,
   TransactionInput,
 } from '../types/domain';
-import { toSafeInt } from '../utils/format';
+import { parseCurrencyToCents, toSafeInt } from '../utils/format';
 
 export const DEFAULT_ACCOUNT_COLOR = '#0F766E';
 export const DEFAULT_CARD_COLOR = '#1E293B';
@@ -45,14 +45,22 @@ export const DEFAULT_CATEGORY_COLOR = '#475569';
 
 /* ---------- Accounts ---------- */
 export function mapAccountFromDb(row: DbAccountRow): Account {
+  const initialBalanceCents =
+    row.initial_balance_cents != null
+      ? toSafeInt(row.initial_balance_cents)
+      : row.opening_balance_usd != null
+        ? parseCurrencyToCents(row.opening_balance_usd)
+        : 0;
+
   return {
     id: row.id,
     userId: row.user_id,
     name: row.name,
     type: row.type,
     bankName: row.bank_name ?? null,
-    initialBalanceCents: toSafeInt(row.initial_balance_cents),
-    initialDate: row.initial_date,
+    initialBalanceCents,
+    initialDate: row.initial_date ? row.initial_date.slice(0, 10) : null,
+    openingDate: row.opening_date ? row.opening_date.slice(0, 10) : null,
     color: row.color || DEFAULT_ACCOUNT_COLOR,
     isActive: Boolean(row.is_active),
     createdAt: row.created_at,
@@ -66,7 +74,10 @@ export function mapAccountToDb(input: Partial<AccountInput>): Partial<DbAccountR
   if (input.type !== undefined) out.type = input.type;
   if (input.bankName !== undefined) out.bank_name = input.bankName?.trim() || null;
   if (input.initialBalanceCents !== undefined) out.initial_balance_cents = toSafeInt(input.initialBalanceCents);
-  if (input.initialDate !== undefined) out.initial_date = input.initialDate;
+  if (input.initialDate !== undefined) out.initial_date = input.initialDate || null;
+  if (input.openingDate !== undefined && input.openingDate !== null) {
+    out.opening_date = input.openingDate || null;
+  }
   if (input.color !== undefined) out.color = input.color || DEFAULT_ACCOUNT_COLOR;
   if (input.isActive !== undefined) out.is_active = Boolean(input.isActive);
   return out;

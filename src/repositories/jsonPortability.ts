@@ -142,12 +142,15 @@ export function parseGenericBackupJson(
         ? toSafeInt(rawCents)
         : parseAmountToCents(rawDecimal, detectedUnit === 'cents');
     const rawType = asString(pickField(row, ['type', 'tipo']), 'banco').toLowerCase();
+    const rawOpeningDate = asString(pickField(row, ['openingDate', 'opening_date', 'fechaApertura'])).slice(0, 10);
+    const rawInitialDate = asString(pickField(row, ['initialDate', 'initial_date', 'fechaInicial'])).slice(0, 10);
     return {
       name: asString(pickField(row, ['name', 'nombre']), 'Cuenta importada'),
       type: rawType.includes('efectivo') || rawType === 'cash' ? 'efectivo' : 'banco',
       bankName: asString(pickField(row, ['bankName', 'bank_name', 'banco'])) || null,
       initialBalanceCents: amountCents,
-      initialDate: asString(pickField(row, ['initialDate', 'initial_date', 'fechaInicial']), today).slice(0, 10),
+      initialDate: rawInitialDate || (!rawOpeningDate ? today : null),
+      openingDate: rawOpeningDate || null,
       color: asString(pickField(row, ['color']), '#0F766E'),
       isActive: pickField(row, ['isActive', 'is_active', 'activa']) !== false,
     };

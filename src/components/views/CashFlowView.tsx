@@ -70,7 +70,14 @@ export const CashFlowView: React.FC = () => {
           <p className="mt-2 font-display text-xl font-semibold">
             <MoneyText cents={flow.openingBalanceCents} />
           </p>
-          <p className="mt-1 text-xs text-zinc-500">{monthLabelEs(selectedYear, selectedMonth)}</p>
+          <p className="mt-1 text-xs text-zinc-500">
+            {monthLabelEs(selectedYear, selectedMonth)}
+            {flow.rpcOpeningCents !== flow.openingBalanceCents ? (
+              <>
+                {' '}· Base RPC: <MoneyText cents={flow.rpcOpeningCents} />
+              </>
+            ) : null}
+          </p>
         </div>
 
         <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5">

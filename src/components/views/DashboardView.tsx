@@ -27,10 +27,12 @@ import {
   computeSavingsBalanceCents,
   computeTotalCardDebtCents,
   computeTotalLiquidityCents,
+  getEffectiveAccountOpeningDate,
+  isAccountOpenAsOf,
   reconcileCommitmentsForMonth,
 } from '../../engine';
 import { TRANSACTION_TYPE_LABELS } from '../../types/domain';
-import { cycleKeyFromYearMonth, formatDateDMY, getTodayISO } from '../../utils/date';
+import { cycleKeyFromYearMonth, daysInMonth, formatDateDMY, toISODate } from '../../utils/date';
 import { formatMoney, monthLabelEs } from '../../utils/format';
 import { MoneyText } from '../shared/MoneyText';
 
@@ -48,13 +50,13 @@ export const DashboardView: React.FC = () => {
   } = useValora();
 
   const cycleKey = cycleKeyFromYearMonth(selectedYear, selectedMonth);
-  const todayISO = getTodayISO();
+  const monthEnd = toISODate(selectedYear, selectedMonth, daysInMonth(selectedYear, selectedMonth));
 
   const metrics = useMemo(() => {
     const liquidity = computeTotalLiquidityCents(
       data.accounts,
       data.transactions,
-      todayISO,
+      monthEnd,
       data.settings?.liquidityStartDate
     );
     const cardDebt = computeTotalCardDebtCents(data.creditCards, cycleKey, data.transactions);
@@ -75,8 +77,12 @@ export const DashboardView: React.FC = () => {
       .filter((a) => a.isActive)
       .map((account) => ({
         account,
-        balanceCents: computeAccountBalanceCents(account, data.transactions, todayISO),
+        effectiveOpeningDate: getEffectiveAccountOpeningDate(account),
+        isOpenInMonth: isAccountOpenAsOf(account, monthEnd),
+        balanceCents: computeAccountBalanceCents(account, data.transactions, monthEnd),
       }));
+
+    const openAccountsCount = accountBalances.filter((a) => a.isOpenInMonth).length;
 
     const reconciliations = reconcileCommitmentsForMonth(
       selectedYear,
@@ -99,10 +105,11 @@ export const DashboardView: React.FC = () => {
       netWorth,
       cashFlow,
       accountBalances,
+      openAccountsCount,
       pendingCommitments,
       recentTxs,
     };
-  }, [data, selectedYear, selectedMonth, cycleKey, todayISO]);
+  }, [data, selectedYear, selectedMonth, cycleKey, monthEnd]);
 
   const chartData = useMemo(
     () =>
@@ -232,8 +239,9 @@ export const DashboardView: React.FC = () => {
             <MoneyText cents={metrics.liquidity} />
           </p>
           <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-            {metrics.accountBalances.length} cuenta{metrics.accountBalances.length === 1 ? '' : 's'} activa
-            {metrics.accountBalances.length === 1 ? '' : 's'}
+            {metrics.openAccountsCount} de {metrics.accountBalances.length} cuenta
+            {metrics.accountBalances.length === 1 ? '' : 's'} abierta{metrics.openAccountsCount === 1 ? '' : 's'} al{' '}
+            {formatDateDMY(monthEnd)}
           </p>
         </div>
 
@@ -358,20 +366,34 @@ export const DashboardView: React.FC = () => {
             </div>
           ) : (
             <div className="divide-y divide-zinc-100 dark:divide-zinc-800/80 flex-1">
-              {metrics.accountBalances.map(({ account, balanceCents }) => (
-                <div key={account.id} className="py-3 flex items-center justify-between gap-3 first:pt-1">
+              {metrics.accountBalances.map(({ account, effectiveOpeningDate, isOpenInMonth, balanceCents }) => (
+                <div
+                  key={account.id}
+                  className={`py-3 flex items-center justify-between gap-3 first:pt-1 ${
+                    isOpenInMonth ? '' : 'opacity-65'
+                  }`}
+                >
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">
                       {account.name}
                     </p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                       {account.type === 'efectivo' ? 'Efectivo' : account.bankName || 'Banco'}
+                      {!isOpenInMonth && effectiveOpeningDate
+                        ? ` · Apertura ${formatDateDMY(effectiveOpeningDate)}`
+                        : !effectiveOpeningDate
+                          ? ' · Sin fecha de apertura'
+                          : ''}
                     </p>
                   </div>
                   <MoneyText
                     cents={balanceCents}
                     className={`text-sm font-semibold shrink-0 ${
-                      balanceCents < 0 ? 'text-red-600 dark:text-red-400' : 'text-zinc-900 dark:text-zinc-100'
+                      balanceCents < 0
+                        ? 'text-red-600 dark:text-red-400'
+                        : isOpenInMonth
+                          ? 'text-zinc-900 dark:text-zinc-100'
+                          : 'text-zinc-400 dark:text-zinc-500'
                     }`}
                   />
                 </div>

@@ -594,3 +594,23 @@ export const settingsRepo = {
     }
   },
 };
+
+/* ---------------- RPC: project_month_cashflow ---------------- */
+export async function projectMonthCashflowRpc(
+  userId: string,
+  monthStart: string,
+  openingCents: number
+): Promise<unknown[]> {
+  try {
+    const client = requireSupabaseClient();
+    const { data, error } = await client.rpc('project_month_cashflow', {
+      p_user_id: userId,
+      p_month_start: monthStart.slice(0, 10),
+      p_opening_cents: Math.round(openingCents),
+    });
+    if (error) throw error;
+    return Array.isArray(data) ? data : [];
+  } catch (err) {
+    throw normalizeSupabaseError(err, 'proyectar el flujo mensual', 'project_month_cashflow');
+  }
+}

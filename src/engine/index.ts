@@ -1,9 +1,12 @@
 export {
   buildDailyCashFlow,
   computeAccountBalanceCents,
+  computeRpcOpeningCentsForMonth,
   computeSavingsBalanceCents,
   computeTotalLiquidityCents,
+  getEffectiveAccountOpeningDate,
   getLiquidityDeltaCents,
+  isAccountOpenAsOf,
 } from './cashFlowEngine';
 
 export {

@@ -7,6 +7,7 @@ import {
   parseGenericBackupJson,
   type ParsedImportPreview,
 } from '../../repositories/jsonPortability';
+import { getEffectiveAccountOpeningDate } from '../../engine';
 import type { Account, AccountType, Category, CategoryType } from '../../types/domain';
 import { formatDateDMY, getTodayISO } from '../../utils/date';
 import { centsToInputString, parseCurrencyToCents } from '../../utils/format';
@@ -87,7 +88,7 @@ export const SettingsView: React.FC = () => {
       type: acc.type,
       bankName: acc.bankName || '',
       initialBalance: centsToInputString(acc.initialBalanceCents),
-      initialDate: acc.initialDate.slice(0, 10),
+      initialDate: (acc.initialDate || acc.openingDate || getTodayISO()).slice(0, 10),
     });
     setAccModalOpen(true);
   };
@@ -263,8 +264,8 @@ export const SettingsView: React.FC = () => {
                   <div className="min-w-0">
                     <p className="font-medium text-sm truncate">{acc.name}</p>
                     <p className="text-zinc-500">
-                      {acc.type === 'efectivo' ? 'Efectivo' : acc.bankName || 'Banco'} · Base{' '}
-                      {formatDateDMY(acc.initialDate)}
+                      {acc.type === 'efectivo' ? 'Efectivo' : acc.bankName || 'Banco'} · Apertura{' '}
+                      {formatDateDMY(getEffectiveAccountOpeningDate(acc))}
                     </p>
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
