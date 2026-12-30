@@ -327,6 +327,8 @@ export interface CreditCardCycleStatement {
   utilizationPercent: number;
   isPaidInFull: boolean;
   isBeforeOpening?: boolean;
+  previousCycleKey?: string;
+  unpaidPreviousRemainderCents?: number;
   outOfCycleChargesCents?: number;
   outOfCycleTransactions?: OutOfCycleCardTransaction[];
   cycleTransactions: Transaction[];

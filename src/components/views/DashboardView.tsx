@@ -119,6 +119,8 @@ export const DashboardView: React.FC = () => {
       commitmentPayments: data.commitmentPayments,
       creditCards: data.creditCards,
       categories: data.categories,
+      accounts: data.accounts,
+      liquidityStartDate: data.settings?.liquidityStartDate,
     })
       .filter((entry) => entry.status !== 'cancelado')
       .slice(0, 6);

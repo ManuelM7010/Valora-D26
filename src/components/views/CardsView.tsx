@@ -329,6 +329,18 @@ export const CardsView: React.FC = () => {
                     />
                   </div>
                 </div>
+
+                {!activeEntry.statement.isBeforeOpening &&
+                  (activeEntry.statement.unpaidPreviousRemainderCents ?? 0) > 0 && (
+                    <p className="mt-4 rounded-xl border border-amber-500/30 bg-amber-50/60 dark:bg-amber-950/20 px-3.5 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                      El ciclo anterior ({activeEntry.statement.previousCycleKey}) registra un abono parcial con{' '}
+                      <MoneyText
+                        cents={activeEntry.statement.unpaidPreviousRemainderCents ?? 0}
+                        className="font-semibold"
+                      />{' '}
+                      pendientes; se proyecta en la fecha de pago de ese ciclo para evitar doble conteo aquí.
+                    </p>
+                  )}
               </section>
 
               {/* Cycle Transactions & Projected TDC Commitments */}

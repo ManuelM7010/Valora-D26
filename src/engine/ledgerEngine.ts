@@ -1,4 +1,5 @@
 import type {
+  Account,
   Category,
   Commitment,
   CommitmentPayment,
@@ -59,6 +60,8 @@ export function buildMonthlyLedgerEntries(params: {
   commitmentPayments: CommitmentPayment[];
   creditCards: CreditCard[];
   categories?: Category[];
+  accounts?: Account[];
+  liquidityStartDate?: string | null;
   scopeAllDates?: boolean;
   statusFilter?: 'all' | TransactionStatus;
   typeFilter?: 'all' | TransactionType;
@@ -72,6 +75,8 @@ export function buildMonthlyLedgerEntries(params: {
     commitmentPayments,
     creditCards,
     categories = [],
+    accounts,
+    liquidityStartDate,
     scopeAllDates = false,
     statusFilter = 'all',
     typeFilter = 'all',
@@ -195,7 +200,8 @@ export function buildMonthlyLedgerEntries(params: {
       creditCards,
       transactions,
       commitments,
-      commitmentPayments
+      commitmentPayments,
+      { accounts, liquidityStartDate }
     );
 
     for (const cp of projectedCardPayments) {
