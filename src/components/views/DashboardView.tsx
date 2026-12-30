@@ -23,6 +23,7 @@ import {
 import { useValora } from '../../context/ValoraContext';
 import {
   buildDailyCashFlow,
+  buildMonthlyLedgerEntries,
   computeAccountBalanceCents,
   computeSavingsBalanceCents,
   computeTotalCardDebtCents,
@@ -64,7 +65,11 @@ export const DashboardView: React.FC = () => {
       cycleKey,
       data.transactions,
       data.commitments,
-      data.commitmentPayments
+      data.commitmentPayments,
+      {
+        accounts: data.accounts,
+        liquidityStartDate: data.settings?.liquidityStartDate,
+      }
     );
     const savingsTotal = data.savingsAccounts
       .filter((s) => !s.isArchived)
@@ -106,8 +111,16 @@ export const DashboardView: React.FC = () => {
       (r) => r.status === 'pendiente' || r.status === 'vencido' || r.status === 'parcial'
     );
 
-    const recentTxs = data.transactions
-      .filter((t) => t.status !== 'cancelado')
+    const recentEntries = buildMonthlyLedgerEntries({
+      year: selectedYear,
+      month: selectedMonth,
+      transactions: data.transactions,
+      commitments: data.commitments,
+      commitmentPayments: data.commitmentPayments,
+      creditCards: data.creditCards,
+      categories: data.categories,
+    })
+      .filter((entry) => entry.status !== 'cancelado')
       .slice(0, 6);
 
     return {
@@ -119,7 +132,7 @@ export const DashboardView: React.FC = () => {
       accountBalances,
       openAccountsCount,
       pendingCommitments,
-      recentTxs,
+      recentEntries,
     };
   }, [data, selectedYear, selectedMonth, cycleKey, monthEnd]);
 
@@ -533,30 +546,45 @@ export const DashboardView: React.FC = () => {
             </button>
           </div>
 
-          {metrics.recentTxs.length === 0 ? (
+          {metrics.recentEntries.length === 0 ? (
             <div className="py-8 text-center">
-              <p className="text-xs text-zinc-500">Sin movimientos registrados todavía.</p>
+              <p className="text-xs text-zinc-500">
+                Sin movimientos en {monthLabelEs(selectedYear, selectedMonth)}.
+              </p>
             </div>
           ) : (
             <div className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-              {metrics.recentTxs.map((tx) => {
-                const isIncome = tx.type === 'ingreso' || tx.type === 'retiro_ahorro';
+              {metrics.recentEntries.map((entry) => {
+                const isIncome = entry.type === 'ingreso' || entry.type === 'retiro_ahorro';
+                const isPlanned = entry.status === 'planificado';
                 return (
-                  <div key={tx.id} className="py-3 flex items-center justify-between gap-3 first:pt-1">
+                  <div key={entry.id} className="py-3 flex items-center justify-between gap-3 first:pt-1">
                     <div className="min-w-0">
-                      <p className="text-sm font-medium truncate">{tx.concept}</p>
+                      <p className="text-sm font-medium truncate">{entry.concept}</p>
                       <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                        {formatDateDMY(tx.date)} · {TRANSACTION_TYPE_LABELS[tx.type]}
-                        {tx.status === 'borrador' ? ' · Borrador' : tx.status === 'planificado' ? ' · Planificado' : ''}
+                        {formatDateDMY(entry.date)} ·{' '}
+                        {entry.rowKind === 'planned_card_payment'
+                          ? 'Pago TDC · Planificado'
+                          : entry.rowKind === 'planned_commitment'
+                            ? `Planificado · Compromiso${entry.isCreditCard ? ' (TDC)' : ''}`
+                            : `${TRANSACTION_TYPE_LABELS[entry.type]}${
+                                entry.status === 'borrador'
+                                  ? ' · Borrador'
+                                  : isPlanned
+                                    ? ' · Planificado'
+                                    : ''
+                              }`}
                       </p>
                     </div>
                     <MoneyText
-                      cents={isIncome ? tx.amountCents : -tx.amountCents}
+                      cents={isIncome ? entry.amountCents : -entry.amountCents}
                       showSign
                       className={`text-sm font-semibold shrink-0 ${
                         isIncome
                           ? 'text-teal-700 dark:text-teal-400'
-                          : 'text-zinc-900 dark:text-zinc-100'
+                          : isPlanned
+                            ? 'text-indigo-700 dark:text-indigo-300'
+                            : 'text-zinc-900 dark:text-zinc-100'
                       }`}
                     />
                   </div>

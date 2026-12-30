@@ -49,10 +49,22 @@ export const CardsView: React.FC = () => {
           cycleKey,
           data.transactions,
           data.commitments,
-          data.commitmentPayments
+          data.commitmentPayments,
+          {
+            accounts: data.accounts,
+            liquidityStartDate: data.settings?.liquidityStartDate,
+          }
         ),
       })),
-    [data.creditCards, cycleKey, data.transactions, data.commitments, data.commitmentPayments]
+    [
+      data.creditCards,
+      data.accounts,
+      data.settings?.liquidityStartDate,
+      cycleKey,
+      data.transactions,
+      data.commitments,
+      data.commitmentPayments,
+    ]
   );
 
   const activeEntry = useMemo(() => {
@@ -262,6 +274,13 @@ export const CardsView: React.FC = () => {
                   </button>
                 </div>
 
+                {activeEntry.statement.isBeforeOpening && (
+                  <p className="mt-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 px-4 py-2.5 text-xs text-zinc-600 dark:text-zinc-400">
+                    Mes anterior a la fecha de apertura efectiva: la deuda y el saldo inicial se muestran en $0.00 sin
+                    arrastrar movimientos futuros.
+                  </p>
+                )}
+
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-5 border-b border-zinc-200 dark:border-zinc-800">
                   <div>
                     <p className="text-xs text-zinc-500">Pago sin intereses</p>
@@ -270,7 +289,7 @@ export const CardsView: React.FC = () => {
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-zinc-500">Deuda total</p>
+                    <p className="text-xs text-zinc-500">Deuda del ciclo</p>
                     <p className="mt-1 font-display text-lg font-semibold">
                       <MoneyText cents={activeEntry.statement.totalDebtCents} />
                     </p>
@@ -395,6 +414,50 @@ export const CardsView: React.FC = () => {
                   )}
                 </div>
               </section>
+
+              {!activeEntry.statement.isBeforeOpening &&
+                (activeEntry.statement.outOfCycleTransactions?.length ?? 0) > 0 && (
+                  <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+                    <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-display text-sm font-semibold">
+                          Fuera de este ciclo / próximos cortes
+                        </h3>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Estos cargos pertenecen a otro corte y no suman al saldo de {cycleKey}.
+                        </p>
+                      </div>
+                      <MoneyText
+                        cents={activeEntry.statement.outOfCycleChargesCents ?? 0}
+                        className="text-xs font-semibold text-zinc-600 dark:text-zinc-300"
+                      />
+                    </div>
+
+                    <div className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
+                      {(activeEntry.statement.outOfCycleTransactions ?? []).map(({ transaction: tx, targetCycleKey }) => {
+                        const isCredit = tx.type === 'ingreso' || tx.type === 'pago_tarjeta';
+                        const txDate = tx.status === 'realizado' ? tx.realDate || tx.date : tx.expectedDate || tx.date;
+                        return (
+                          <div key={tx.id} className="px-5 py-3 flex items-center justify-between gap-4 text-xs opacity-80">
+                            <div className="min-w-0">
+                              <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">{tx.concept}</p>
+                              <p className="text-zinc-500 dark:text-zinc-400">
+                                {formatDateDMY(txDate)} · Ciclo {targetCycleKey}
+                                {tx.type === 'cuota_tarjeta' ? ' · Cuota' : isCredit ? ' · Abono' : ' · Compra'}
+                                {tx.status === 'planificado' ? ' · Planificado' : ' · Realizado'}
+                              </p>
+                            </div>
+                            <MoneyText
+                              cents={isCredit ? -tx.amountCents : tx.amountCents}
+                              showSign={isCredit}
+                              className="font-medium shrink-0 text-zinc-600 dark:text-zinc-300"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
             </div>
           )}
         </div>

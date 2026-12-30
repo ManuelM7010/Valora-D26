@@ -1,8 +1,10 @@
 import type {
+  Account,
   Commitment,
   CommitmentPayment,
   CreditCard,
   CreditCardCycleStatement,
+  OutOfCycleCardTransaction,
   ProjectedCardPaymentItem,
   ProjectedCommitmentItem,
   Transaction,
@@ -12,6 +14,7 @@ import {
   addMonths,
   compareISO,
   cycleKeyFromYearMonth,
+  daysInMonth,
   isSameMonth,
   parseCycleKey,
   parseISODate,
@@ -21,6 +24,113 @@ import {
   buildProjectedCommitmentsForMonth,
   COMMITMENT_PROJECTION_START_DATE,
 } from './commitmentProjection';
+
+export interface CreditCardStatementOptions {
+  /** Fecha de apertura efectiva explícita (YYYY-MM-DD). Si no se pasa, se deriva de accounts / liquidityStartDate. */
+  effectiveOpeningDate?: string | null;
+  accounts?: Account[];
+  liquidityStartDate?: string | null;
+}
+
+function normalizeISODateLocal(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const clean = raw.trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(clean) ? clean : null;
+}
+
+function normalizeConcept(raw: string | null | undefined): string {
+  return (raw ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function utcDayNumber(iso: string): number {
+  const { year, month, day } = parseISODate(iso);
+  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+}
+
+function absDayDiff(a: string, b: string): number {
+  return Math.abs(utcDayNumber(a) - utcDayNumber(b));
+}
+
+function getEffectiveTxDate(tx: Transaction): string {
+  return (tx.status === 'realizado' ? tx.realDate || tx.date : tx.expectedDate || tx.date).slice(0, 10);
+}
+
+/**
+ * Calcula la fecha de apertura efectiva de referencia para tarjetas usando
+ * GREATEST(opening_date, initial_date) por cuenta activa (toma la más temprana entre cuentas activas).
+ * Si ninguna cuenta activa tiene fecha definida, usa liquidityStartDate como respaldo.
+ */
+export function getEffectiveCardOpeningDate(
+  accounts?: Account[],
+  liquidityStartDate?: string | null
+): string | null {
+  let earliest: string | null = null;
+  if (accounts && accounts.length > 0) {
+    for (const acc of accounts) {
+      if (!acc.isActive) continue;
+      const opening = normalizeISODateLocal(acc.openingDate);
+      const initial = normalizeISODateLocal(acc.initialDate);
+      const effective =
+        opening && initial ? (compareISO(opening, initial) >= 0 ? opening : initial) : opening || initial;
+      if (!effective) continue;
+      if (!earliest || compareISO(effective, earliest) < 0) {
+        earliest = effective;
+      }
+    }
+  }
+  return earliest ?? normalizeISODateLocal(liquidityStartDate);
+}
+
+/**
+ * Evita duplicados visuales cuando coexisten filas con el mismo commitment_id o
+ * mismo concepto normalizado + monto dentro de una ventana de fecha cercana (<= 5 días).
+ * Siempre prioriza 'realizado' sobre 'planificado'.
+ */
+function deduplicateCardTransactions(txs: Transaction[]): Transaction[] {
+  if (txs.length <= 1) return txs;
+  const sorted = [...txs].sort((a, b) => {
+    const statusOrder = (s: Transaction['status']) => (s === 'realizado' ? 0 : s === 'planificado' ? 1 : 2);
+    const diff = statusOrder(a.status) - statusOrder(b.status);
+    if (diff !== 0) return diff;
+    return compareISO(getEffectiveTxDate(b), getEffectiveTxDate(a));
+  });
+
+  const kept: Transaction[] = [];
+  for (const candidate of sorted) {
+    const candDate = getEffectiveTxDate(candidate);
+    const candConcept = normalizeConcept(candidate.concept);
+    const isDuplicate = kept.some((existing) => {
+      if (existing.amountCents !== candidate.amountCents) return false;
+      const exDate = getEffectiveTxDate(existing);
+      if (absDayDiff(exDate, candDate) > 5) return false;
+
+      if (existing.commitmentId && candidate.commitmentId && existing.commitmentId === candidate.commitmentId) {
+        return true;
+      }
+
+      const exConcept = normalizeConcept(existing.concept);
+      if (exConcept && candConcept && exConcept === candConcept) {
+        const oneIsPlannedOrCommitment =
+          existing.status !== candidate.status ||
+          existing.origin === 'commitment' ||
+          candidate.origin === 'commitment' ||
+          Boolean(existing.commitmentId) ||
+          Boolean(candidate.commitmentId);
+        if (oneIsPlannedOrCommitment) return true;
+      }
+
+      return false;
+    });
+
+    if (!isDuplicate) kept.push(candidate);
+  }
+  return kept;
+}
 
 /**
  * Calcula las fechas exactas de inicio, cierre y vencimiento de pago para un ciclo YYYY-MM.
@@ -58,17 +168,55 @@ export function resolveCardCycleKey(card: CreditCard, txDateISO: string): string
 
 /**
  * Calcula el estado de cuenta completo de una tarjeta para un ciclo YYYY-MM en centavos enteros.
- * Incluye compromisos pendientes con payment_method = 'tarjeta_credito' del ciclo correspondiente
- * sin duplicar los ya registrados como transacciones (cuota_tarjeta / commitment_id) y sin afectar caja bancaria.
+ * - Si el mes del ciclo es anterior a la fecha de apertura efectiva, retorna $0.00 sin arrastrar
+ *   initial_used_balance_cents ni cargos futuros.
+ * - Acota estrictamente el estado de cuenta y totalDebtCents a la ventana corte -> pago del ciclo.
+ * - Separa cargos de ciclos futuros en outOfCycleTransactions (sin mezclarlos en el corte actual).
+ * - Incluye compromisos pendientes con payment_method = 'tarjeta_credito' sin duplicar transacciones.
  */
 export function computeCreditCardStatement(
   card: CreditCard,
   cycleKey: string,
   transactions: Transaction[],
   commitments: Commitment[] = [],
-  commitmentPayments: CommitmentPayment[] = []
+  commitmentPayments: CommitmentPayment[] = [],
+  options?: CreditCardStatementOptions
 ): CreditCardCycleStatement {
   const { periodStart, periodEnd, dueDate } = getCardCycleWindow(card, cycleKey);
+  const { year, month } = parseCycleKey(cycleKey);
+  const cycleMonthEnd = toISODate(year, month, daysInMonth(year, month));
+
+  const effectiveOpeningDate =
+    options?.effectiveOpeningDate !== undefined
+      ? normalizeISODateLocal(options.effectiveOpeningDate)
+      : getEffectiveCardOpeningDate(options?.accounts, options?.liquidityStartDate);
+
+  // Mes anterior a la apertura efectiva: sin deuda ni arrastre de saldo inicial o ciclos futuros
+  if (effectiveOpeningDate && compareISO(cycleMonthEnd, effectiveOpeningDate) < 0) {
+    return {
+      cardId: card.id,
+      cycleKey,
+      periodStart,
+      periodEnd,
+      dueDate,
+      previousBalanceCents: 0,
+      purchasesCents: 0,
+      installmentsCents: 0,
+      projectedChargesCents: 0,
+      paymentsAppliedCents: 0,
+      statementBalanceCents: 0,
+      totalDebtCents: 0,
+      availableCreditCents: card.limitCents,
+      utilizationPercent: 0,
+      isPaidInFull: false,
+      isBeforeOpening: true,
+      outOfCycleChargesCents: 0,
+      outOfCycleTransactions: [],
+      cycleTransactions: [],
+      paymentTransactions: [],
+      projectedCharges: [],
+    };
+  }
 
   const cardTxs = transactions.filter(
     (tx) => tx.creditCardId === card.id && tx.status !== 'cancelado' && tx.status !== 'borrador'
@@ -76,20 +224,18 @@ export function computeCreditCardStatement(
 
   let previousChargesCents = card.initialUsedBalanceCents;
   let previousPaymentsCents = 0;
-  let purchasesCents = 0;
-  let installmentsCents = 0;
-  let paymentsAppliedCents = 0;
-  let futureChargesCents = 0;
 
-  const cycleTransactions: Transaction[] = [];
-  const paymentTransactions: Transaction[] = [];
+  const rawCycleCharges: Transaction[] = [];
+  const rawCyclePayments: Transaction[] = [];
+  const rawCycleCredits: Transaction[] = [];
+  const rawOutOfCycle: OutOfCycleCardTransaction[] = [];
 
   for (const tx of cardTxs) {
-    const txDate = (tx.status === 'realizado' ? tx.realDate || tx.date : tx.expectedDate || tx.date).slice(0, 10);
+    const txDate = getEffectiveTxDate(tx);
     const effectiveCycle = tx.creditCardCycleKey || resolveCardCycleKey(card, txDate);
 
     if (tx.type === 'pago_tarjeta') {
-      // Un pago se aplica al ciclo si coincide su clave o si cayó después del corte y antes del vencimiento (+5 días gracia)
+      // Un pago se aplica al ciclo si coincide su clave o si cayó dentro de la ventana corte -> vencimiento (+5 días gracia)
       const isMatchingCycle = tx.creditCardCycleKey
         ? tx.creditCardCycleKey === cycleKey
         : compareISO(txDate, periodStart) >= 0 && compareISO(txDate, addDaysISO(dueDate, 5)) <= 0;
@@ -97,8 +243,7 @@ export function computeCreditCardStatement(
       if (tx.creditCardCycleKey ? tx.creditCardCycleKey < cycleKey : compareISO(txDate, periodStart) < 0) {
         previousPaymentsCents += tx.amountCents;
       } else if (isMatchingCycle) {
-        paymentsAppliedCents += tx.amountCents;
-        paymentTransactions.push(tx);
+        rawCyclePayments.push(tx);
       }
       continue;
     }
@@ -107,25 +252,53 @@ export function computeCreditCardStatement(
       // Reembolso o nota de crédito a tarjeta
       if (effectiveCycle < cycleKey) previousPaymentsCents += tx.amountCents;
       else if (effectiveCycle === cycleKey) {
-        paymentsAppliedCents += tx.amountCents;
-        cycleTransactions.push(tx);
+        rawCycleCredits.push(tx);
+      } else {
+        rawOutOfCycle.push({ transaction: tx, targetCycleKey: effectiveCycle });
       }
       continue;
     }
 
-    // Compras y cuotas con tarjeta
+    // Compras y cuotas con tarjeta acotadas estrictamente al ciclo
     if (effectiveCycle < cycleKey) {
       previousChargesCents += tx.amountCents;
     } else if (effectiveCycle === cycleKey) {
-      if (tx.type === 'cuota_tarjeta') installmentsCents += tx.amountCents;
-      else purchasesCents += tx.amountCents;
-      cycleTransactions.push(tx);
+      rawCycleCharges.push(tx);
     } else {
-      futureChargesCents += tx.amountCents;
+      rawOutOfCycle.push({ transaction: tx, targetCycleKey: effectiveCycle });
     }
   }
 
-  // Proyectar compromisos TDC pendientes que caigan dentro de este ciclo (evita doble conteo)
+  const dedupCharges = deduplicateCardTransactions(rawCycleCharges);
+  const dedupPayments = deduplicateCardTransactions(rawCyclePayments);
+  const dedupCredits = deduplicateCardTransactions(rawCycleCredits);
+  const cycleTransactions = [...dedupCharges, ...dedupCredits];
+  const paymentTransactions = dedupPayments;
+
+  let purchasesCents = 0;
+  let installmentsCents = 0;
+  for (const tx of dedupCharges) {
+    if (tx.type === 'cuota_tarjeta') installmentsCents += tx.amountCents;
+    else purchasesCents += tx.amountCents;
+  }
+
+  const paymentsAppliedCents =
+    dedupPayments.reduce((sum, tx) => sum + tx.amountCents, 0) +
+    dedupCredits.reduce((sum, tx) => sum + tx.amountCents, 0);
+
+  // Deduplicar y ordenar movimientos fuera de ciclo / futuros (solo informativos, no suman al corte actual)
+  const dedupOutOfCycleTxIds = new Set(
+    deduplicateCardTransactions(rawOutOfCycle.map((o) => o.transaction)).map((tx) => tx.id)
+  );
+  const outOfCycleTransactions = rawOutOfCycle
+    .filter((o) => dedupOutOfCycleTxIds.has(o.transaction.id))
+    .sort((a, b) => compareISO(getEffectiveTxDate(a.transaction), getEffectiveTxDate(b.transaction)));
+
+  const outOfCycleChargesCents = outOfCycleTransactions
+    .filter((o) => o.transaction.type !== 'ingreso' && o.transaction.type !== 'pago_tarjeta')
+    .reduce((sum, o) => sum + o.transaction.amountCents, 0);
+
+  // Proyectar compromisos TDC pendientes que caigan dentro de este ciclo (evita doble conteo visual y numérico)
   const projectedCharges: ProjectedCommitmentItem[] = [];
   if (commitments.length > 0) {
     const cardCommitments = commitments.filter((c) => c.creditCardId === card.id);
@@ -153,6 +326,23 @@ export function computeCreditCardStatement(
           if (item.cardCycleKey !== cycleKey) continue;
           const dedupKey = `${item.commitmentId}:${item.periodMonth}`;
           if (seenKeys.has(dedupKey)) continue;
+
+          // Evitar duplicados visuales si ya existe cargo en el ciclo con mismo commitment_id o concepto/monto cercano
+          const itemConcept = normalizeConcept(item.title);
+          const alreadyInCycle = cycleTransactions.some((tx) => {
+            if (tx.commitmentId && tx.commitmentId === item.commitmentId) return true;
+            if (
+              tx.amountCents === item.amountCents &&
+              itemConcept &&
+              normalizeConcept(tx.concept) === itemConcept &&
+              absDayDiff(getEffectiveTxDate(tx), item.dueDate) <= 5
+            ) {
+              return true;
+            }
+            return false;
+          });
+          if (alreadyInCycle) continue;
+
           seenKeys.add(dedupKey);
           projectedCharges.push(item);
         }
@@ -166,7 +356,8 @@ export function computeCreditCardStatement(
   const statementGrossCents =
     previousBalanceCents + purchasesCents + installmentsCents + projectedChargesCents;
   const statementBalanceCents = Math.max(0, statementGrossCents - paymentsAppliedCents);
-  const totalDebtCents = Math.max(0, statementBalanceCents + futureChargesCents);
+  // Deuda del corte estrictamente acotada al ciclo (sin arrastrar cargos de ciclos futuros)
+  const totalDebtCents = statementBalanceCents;
   const availableCreditCents = Math.max(0, card.limitCents - totalDebtCents);
   const utilizationPercent =
     card.limitCents > 0 ? Math.min(100, Math.round((totalDebtCents / card.limitCents) * 100)) : 0;
@@ -187,29 +378,40 @@ export function computeCreditCardStatement(
     availableCreditCents,
     utilizationPercent,
     isPaidInFull: statementGrossCents > 0 && statementBalanceCents === 0,
-    cycleTransactions: cycleTransactions.sort((a, b) => compareISO(b.date, a.date)),
-    paymentTransactions: paymentTransactions.sort((a, b) => compareISO(b.date, a.date)),
+    isBeforeOpening: false,
+    outOfCycleChargesCents,
+    outOfCycleTransactions,
+    cycleTransactions: cycleTransactions.sort((a, b) => compareISO(getEffectiveTxDate(b), getEffectiveTxDate(a))),
+    paymentTransactions: paymentTransactions.sort((a, b) => compareISO(getEffectiveTxDate(b), getEffectiveTxDate(a))),
     projectedCharges: projectedCharges.sort((a, b) => compareISO(a.dueDate, b.dueDate)),
   };
 }
 
 /**
- * Calcula la deuda total consolidada actual de todas las tarjetas activas.
+ * Calcula la deuda total consolidada de todas las tarjetas activas para el ciclo indicado,
+ * respetando la fecha de apertura efectiva de las cuentas.
  */
 export function computeTotalCardDebtCents(
   cards: CreditCard[],
   cycleKey: string,
   transactions: Transaction[],
   commitments: Commitment[] = [],
-  commitmentPayments: CommitmentPayment[] = []
+  commitmentPayments: CommitmentPayment[] = [],
+  options?: CreditCardStatementOptions
 ): number {
   return cards
     .filter((c) => c.isActive)
     .reduce(
       (sum, card) =>
         sum +
-        computeCreditCardStatement(card, cycleKey, transactions, commitments, commitmentPayments)
-          .totalDebtCents,
+        computeCreditCardStatement(
+          card,
+          cycleKey,
+          transactions,
+          commitments,
+          commitmentPayments,
+          options
+        ).totalDebtCents,
       0
     );
 }
@@ -248,7 +450,8 @@ export function buildProjectedCardPaymentsForMonth(
   cards: CreditCard[],
   transactions: Transaction[],
   commitments: Commitment[] = [],
-  commitmentPayments: CommitmentPayment[] = []
+  commitmentPayments: CommitmentPayment[] = [],
+  options?: CreditCardStatementOptions
 ): ProjectedCardPaymentItem[] {
   const periodMonth = toISODate(year, month, 1);
   if (compareISO(periodMonth, COMMITMENT_PROJECTION_START_DATE) < 0) {
@@ -266,8 +469,10 @@ export function buildProjectedCardPaymentsForMonth(
       cycleKey,
       transactions,
       commitments,
-      commitmentPayments
+      commitmentPayments,
+      options
     );
+    if (statement.isBeforeOpening) continue;
 
     const countedPaymentIds = new Set(statement.paymentTransactions.map((tx) => tx.id));
     let extraRealizedInMonthCents = 0;

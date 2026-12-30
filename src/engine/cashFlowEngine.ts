@@ -399,7 +399,8 @@ export function buildDailyCashFlow(
         creditCards,
         transactions,
         commitments,
-        commitmentPayments
+        commitmentPayments,
+        { accounts, liquidityStartDate }
       );
       for (const cp of projectedCardPays) {
         const list = plannedCardPaymentsByDay.get(cp.paymentDate) ?? [];

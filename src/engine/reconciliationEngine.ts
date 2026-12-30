@@ -289,7 +289,10 @@ export function buildMonthlyCloseSummary(
 
   const draftCount = transactions.filter((tx) => tx.status === 'borrador').length;
   const endingLiquidityCents = computeTotalLiquidityCents(accounts, transactions, monthEnd, liquidityStartDate);
-  const totalCardDebtCents = computeTotalCardDebtCents(cards, cycleKey, transactions);
+  const totalCardDebtCents = computeTotalCardDebtCents(cards, cycleKey, transactions, [], [], {
+    accounts,
+    liquidityStartDate,
+  });
   const totalSavingsCents = savings
     .filter((s) => !s.isArchived)
     .reduce((sum, s) => sum + computeSavingsBalanceCents(s, transactions), 0);

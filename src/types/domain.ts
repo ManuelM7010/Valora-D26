@@ -305,6 +305,11 @@ export interface DailyCashFlowPoint {
   plannedCardPayments?: ProjectedCardPaymentItem[];
 }
 
+export interface OutOfCycleCardTransaction {
+  transaction: Transaction;
+  targetCycleKey: string;
+}
+
 export interface CreditCardCycleStatement {
   cardId: string;
   cycleKey: string; // YYYY-MM (mes de corte)
@@ -317,10 +322,13 @@ export interface CreditCardCycleStatement {
   projectedChargesCents?: number;
   paymentsAppliedCents: number;
   statementBalanceCents: number; // Pago para no generar intereses
-  totalDebtCents: number; // Deuda acumulada incluyendo ciclo siguiente
+  totalDebtCents: number; // Deuda del ciclo activo acotada a su ventana corte -> pago
   availableCreditCents: number;
   utilizationPercent: number;
   isPaidInFull: boolean;
+  isBeforeOpening?: boolean;
+  outOfCycleChargesCents?: number;
+  outOfCycleTransactions?: OutOfCycleCardTransaction[];
   cycleTransactions: Transaction[];
   paymentTransactions: Transaction[];
   projectedCharges?: ProjectedCommitmentItem[];

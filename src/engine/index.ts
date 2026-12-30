@@ -14,9 +14,11 @@ export {
   computeCreditCardStatement,
   computeTotalCardDebtCents,
   getCardCycleWindow,
+  getEffectiveCardOpeningDate,
   resolveCardCycleDueInMonth,
   resolveCardCycleKey,
 } from './creditCardEngine';
+export type { CreditCardStatementOptions } from './creditCardEngine';
 
 export {
   buildMonthlyCloseSummary,
