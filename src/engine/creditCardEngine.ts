@@ -3,11 +3,24 @@ import type {
   CommitmentPayment,
   CreditCard,
   CreditCardCycleStatement,
+  ProjectedCardPaymentItem,
   ProjectedCommitmentItem,
   Transaction,
 } from '../types/domain';
-import { addDaysISO, addMonths, compareISO, cycleKeyFromYearMonth, parseCycleKey, parseISODate, toISODate } from '../utils/date';
-import { buildProjectedCommitmentsForMonth } from './commitmentProjection';
+import {
+  addDaysISO,
+  addMonths,
+  compareISO,
+  cycleKeyFromYearMonth,
+  isSameMonth,
+  parseCycleKey,
+  parseISODate,
+  toISODate,
+} from '../utils/date';
+import {
+  buildProjectedCommitmentsForMonth,
+  COMMITMENT_PROJECTION_START_DATE,
+} from './commitmentProjection';
 
 /**
  * Calcula las fechas exactas de inicio, cierre y vencimiento de pago para un ciclo YYYY-MM.
@@ -199,4 +212,109 @@ export function computeTotalCardDebtCents(
           .totalDebtCents,
       0
     );
+}
+
+/**
+ * Determina el ciclo YYYY-MM cuyo pago corresponde a (year, month) y su fecha de pago efectiva
+ * usando COALESCE(usual_payment_day, payment_due_day), ajustada al último día del mes.
+ */
+export function resolveCardCycleDueInMonth(
+  card: CreditCard,
+  year: number,
+  month: number
+): { cycleKey: string; paymentDate: string; paymentDay: number } {
+  const effectiveDay = card.usualPaymentDay ?? card.paymentDueDay;
+  const paymentDate = toISODate(year, month, Math.max(1, effectiveDay));
+  const paymentDay = parseISODate(paymentDate).day;
+  const cycleYM =
+    card.paymentDueDay <= card.cutOffDay ? addMonths(year, month, -1) : { year, month };
+  return {
+    cycleKey: cycleKeyFromYearMonth(cycleYM.year, cycleYM.month),
+    paymentDate,
+    paymentDay,
+  };
+}
+
+/**
+ * Calcula por cada tarjeta activa el pago proyectado pendiente para (year, month)
+ * alineado con public.project_month_cashflow (solo meses >= 2027-01-01):
+ *   remanente = initial_used_balance_cents + cargos realizados + compromisos TDC pendientes del ciclo - pago_tarjeta realizados
+ * - Si ya existe pago_tarjeta realizado en el mes >= al saldo pendiente, no proyecta fila.
+ * - Si el pago fue parcial, proyecta únicamente el remanente.
+ */
+export function buildProjectedCardPaymentsForMonth(
+  year: number,
+  month: number,
+  cards: CreditCard[],
+  transactions: Transaction[],
+  commitments: Commitment[] = [],
+  commitmentPayments: CommitmentPayment[] = []
+): ProjectedCardPaymentItem[] {
+  const periodMonth = toISODate(year, month, 1);
+  if (compareISO(periodMonth, COMMITMENT_PROJECTION_START_DATE) < 0) {
+    return [];
+  }
+
+  const results: ProjectedCardPaymentItem[] = [];
+
+  for (const card of cards) {
+    if (!card.isActive) continue;
+
+    const { cycleKey, paymentDate, paymentDay } = resolveCardCycleDueInMonth(card, year, month);
+    const statement = computeCreditCardStatement(
+      card,
+      cycleKey,
+      transactions,
+      commitments,
+      commitmentPayments
+    );
+
+    const countedPaymentIds = new Set(statement.paymentTransactions.map((tx) => tx.id));
+    let extraRealizedInMonthCents = 0;
+    let plannedCardPaymentsInMonthCents = 0;
+
+    for (const tx of transactions) {
+      if (tx.creditCardId !== card.id || tx.type !== 'pago_tarjeta') continue;
+      if (tx.status === 'cancelado' || tx.status === 'borrador') continue;
+      const txDate = (
+        tx.status === 'realizado' ? tx.realDate || tx.date : tx.expectedDate || tx.date
+      ).slice(0, 10);
+      if (!isSameMonth(txDate, year, month)) continue;
+
+      if (tx.status === 'realizado') {
+        if (!countedPaymentIds.has(tx.id)) {
+          extraRealizedInMonthCents += tx.amountCents;
+        }
+      } else if (tx.status === 'planificado') {
+        if (!countedPaymentIds.has(tx.id)) {
+          plannedCardPaymentsInMonthCents += tx.amountCents;
+        }
+      }
+    }
+
+    const paidInMonthCents = statement.paymentsAppliedCents + extraRealizedInMonthCents;
+    const remainingCents = Math.max(
+      0,
+      statement.statementBalanceCents - extraRealizedInMonthCents - plannedCardPaymentsInMonthCents
+    );
+
+    if (remainingCents <= 0) continue;
+
+    results.push({
+      cardId: card.id,
+      cardName: card.name,
+      bank: card.bank,
+      last4Digits: card.last4Digits,
+      cycleKey,
+      periodMonth,
+      paymentDate,
+      paymentDay,
+      statementBalanceCents: statement.statementBalanceCents,
+      paidInMonthCents,
+      projectedAmountCents: remainingCents,
+      isPartial: paidInMonthCents > 0,
+    });
+  }
+
+  return results.sort((a, b) => compareISO(a.paymentDate, b.paymentDate) || a.cardName.localeCompare(b.cardName));
 }

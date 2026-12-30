@@ -78,7 +78,9 @@ export const DashboardView: React.FC = () => {
       data.transactions,
       data.settings?.liquidityStartDate,
       data.commitments,
-      data.commitmentPayments
+      data.commitmentPayments,
+      [],
+      data.creditCards
     );
 
     const accountBalances = data.accounts
@@ -128,6 +130,11 @@ export const DashboardView: React.FC = () => {
         date: pt.date,
         real: pt.realBalanceCents / 100,
         proyectado: pt.projectedBalanceCents / 100,
+        cardPaymentsCents: (pt.plannedCardPayments ?? []).reduce(
+          (sum, cp) => sum + cp.projectedAmountCents,
+          0
+        ),
+        cardPaymentsCount: (pt.plannedCardPayments ?? []).length,
       })),
     [metrics.cashFlow.points]
   );
@@ -323,16 +330,45 @@ export const DashboardView: React.FC = () => {
                 />
                 <ReferenceLine y={0} stroke="#dc2626" strokeDasharray="4 4" strokeOpacity={0.65} />
                 <Tooltip
-                  contentStyle={{
-                    backgroundColor: isDark ? '#18181b' : '#ffffff',
-                    borderColor: isDark ? '#27272a' : '#e4e4e7',
-                    borderRadius: 10,
-                    fontSize: 12,
+                  content={({ active, payload, label }) => {
+                    if (!active || !payload?.length) return null;
+                    const row = payload[0]?.payload as {
+                      date: string;
+                      real: number;
+                      proyectado: number;
+                      cardPaymentsCents: number;
+                      cardPaymentsCount: number;
+                    };
+                    return (
+                      <div className="rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2.5 text-xs shadow-sm space-y-1">
+                        <p className="font-mono font-medium text-zinc-700 dark:text-zinc-200">
+                          {formatDateDMY(row.date || String(label))}
+                        </p>
+                        <p className="flex items-center justify-between gap-4">
+                          <span className="text-zinc-500">Saldo real</span>
+                          <span className="font-mono font-medium text-teal-700 dark:text-teal-400">
+                            {formatMoney(Math.round(row.real * 100), { symbol: currencySymbol })}
+                          </span>
+                        </p>
+                        <p className="flex items-center justify-between gap-4">
+                          <span className="text-zinc-500">Saldo proyectado</span>
+                          <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                            {formatMoney(Math.round(row.proyectado * 100), { symbol: currencySymbol })}
+                          </span>
+                        </p>
+                        {row.cardPaymentsCents > 0 && (
+                          <p className="flex items-center justify-between gap-4 pt-1 border-t border-zinc-100 dark:border-zinc-800">
+                            <span className="text-indigo-600 dark:text-indigo-400">
+                              Pago TDC ({row.cardPaymentsCount})
+                            </span>
+                            <span className="font-mono font-medium text-indigo-600 dark:text-indigo-400">
+                              {formatMoney(-row.cardPaymentsCents, { symbol: currencySymbol, showSign: true })}
+                            </span>
+                          </p>
+                        )}
+                      </div>
+                    );
                   }}
-                  formatter={(value, name) => [
-                    formatMoney(Math.round(Number(value) * 100), { symbol: currencySymbol }),
-                    name === 'real' ? 'Saldo real' : 'Saldo proyectado',
-                  ]}
                 />
                 <Area
                   type="monotone"

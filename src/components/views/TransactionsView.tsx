@@ -95,20 +95,30 @@ export const TransactionsView: React.FC = () => {
     ]
   );
 
-  // Separación contable estricta: los totales reales excluyen filas planificadas, borradores, cancelados, transferencias y pago_tarjeta
+  // Separación contable estricta: Ingresos/Gastos reales, Planificado compromisos (banco/efectivo/ahorros) y Planificado pago TDC
   const totals = useMemo(() => {
     let realIncome = 0;
     let realExpense = 0;
-    let plannedBank = 0;
-    let plannedCard = 0;
+    let plannedCommitmentsBank = 0;
+    let plannedCardCharges = 0;
+    let plannedCardPayments = 0;
 
     for (const entry of entries) {
       if (entry.status === 'cancelado' || entry.status === 'borrador') continue;
 
+      if (entry.rowKind === 'planned_card_payment') {
+        plannedCardPayments += entry.amountCents;
+        continue;
+      }
+
       if (entry.status === 'planificado') {
-        if (entry.type === 'transferencia' || entry.type === 'pago_tarjeta') continue;
-        if (entry.isCreditCard) plannedCard += entry.amountCents;
-        else plannedBank += entry.amountCents;
+        if (entry.type === 'transferencia') continue;
+        if (entry.type === 'pago_tarjeta') {
+          plannedCardPayments += entry.amountCents;
+          continue;
+        }
+        if (entry.isCreditCard) plannedCardCharges += entry.amountCents;
+        else plannedCommitmentsBank += entry.amountCents;
         continue;
       }
 
@@ -125,8 +135,9 @@ export const TransactionsView: React.FC = () => {
       realIncome,
       realExpense,
       realNet: realIncome - realExpense,
-      plannedBank,
-      plannedCard,
+      plannedCommitmentsBank,
+      plannedCardCharges,
+      plannedCardPayments,
     };
   }, [entries]);
 
@@ -245,16 +256,22 @@ export const TransactionsView: React.FC = () => {
               <span className="text-zinc-500">Neto real:</span>{' '}
               <MoneyText cents={totals.realNet} showSign className="font-semibold" />
             </span>
-            {totals.plannedBank > 0 && (
+            {totals.plannedCommitmentsBank > 0 && (
               <span>
-                <span className="text-zinc-500">Planificado banco:</span>{' '}
-                <MoneyText cents={totals.plannedBank} className="text-amber-600 dark:text-amber-400 font-medium" />
+                <span className="text-zinc-500">Planificado compromisos:</span>{' '}
+                <MoneyText cents={totals.plannedCommitmentsBank} className="text-amber-600 dark:text-amber-400 font-medium" />
               </span>
             )}
-            {totals.plannedCard > 0 && (
+            {totals.plannedCardPayments > 0 && (
               <span>
-                <span className="text-zinc-500">Planificado TDC:</span>{' '}
-                <MoneyText cents={totals.plannedCard} className="text-indigo-600 dark:text-indigo-400 font-medium" />
+                <span className="text-zinc-500">Planificado pago TDC:</span>{' '}
+                <MoneyText cents={totals.plannedCardPayments} className="text-indigo-600 dark:text-indigo-400 font-medium" />
+              </span>
+            )}
+            {totals.plannedCardCharges > 0 && (
+              <span>
+                <span className="text-zinc-500">Compromisos TDC ciclo:</span>{' '}
+                <MoneyText cents={totals.plannedCardCharges} className="text-zinc-600 dark:text-zinc-400 font-medium" />
               </span>
             )}
           </div>
@@ -284,12 +301,20 @@ export const TransactionsView: React.FC = () => {
                 </tr>
               ) : (
                 entries.map((entry) => {
-                  const isPlannedRow = entry.rowKind === 'planned_commitment';
+                  const isPlannedCommitment = entry.rowKind === 'planned_commitment';
+                  const isPlannedCardPay = entry.rowKind === 'planned_card_payment';
+                  const isPlannedRow = isPlannedCommitment || isPlannedCardPay;
                   const isIncome = entry.type === 'ingreso' || entry.type === 'retiro_ahorro';
                   const cat = entry.categoryId ? catMap.get(entry.categoryId) : undefined;
                   const acc = entry.accountId ? accountMap.get(entry.accountId) : undefined;
                   const card = entry.creditCardId ? cardMap.get(entry.creditCardId) : undefined;
-                  const sourceLabel = getPaymentMethodBadgeText(entry, acc?.name, card?.name);
+                  const sourceLabel = isPlannedCardPay
+                    ? card
+                      ? `TDC · ${card.name}`
+                      : entry.plannedCardPayment?.cardName
+                        ? `TDC · ${entry.plannedCardPayment.cardName}`
+                        : 'TDC'
+                    : getPaymentMethodBadgeText(entry, acc?.name, card?.name);
 
                   return (
                     <tr
@@ -297,11 +322,13 @@ export const TransactionsView: React.FC = () => {
                       className={`hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors ${
                         entry.status === 'cancelado'
                           ? 'opacity-50'
-                          : isPlannedRow && entry.isCreditCard
-                            ? 'bg-indigo-50/20 dark:bg-indigo-950/10'
-                            : isPlannedRow
-                              ? 'bg-amber-50/20 dark:bg-amber-950/10'
-                              : ''
+                          : isPlannedCardPay
+                            ? 'bg-indigo-50/25 dark:bg-indigo-950/15'
+                            : isPlannedCommitment && entry.isCreditCard
+                              ? 'bg-indigo-50/15 dark:bg-indigo-950/10'
+                              : isPlannedCommitment
+                                ? 'bg-amber-50/20 dark:bg-amber-950/10'
+                                : ''
                       }`}
                     >
                       <td className="py-3 pl-5 pr-3 font-mono whitespace-nowrap">
@@ -310,22 +337,32 @@ export const TransactionsView: React.FC = () => {
                       <td className="py-3 px-3 max-w-[300px]">
                         <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">{entry.concept}</p>
                         <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                          {TRANSACTION_TYPE_LABELS[entry.type]}
-                          {entry.isCommitmentOrigin && !isPlannedRow ? ' · Compromiso' : ''}
-                          {cat ? ` · ${cat.name}` : ''}
-                          {entry.subcategory ? ` / ${entry.subcategory}` : ''}
-                          {entry.plannedCommitment?.installmentNumber && entry.plannedCommitment?.totalInstallments
-                            ? ` · Cuota ${entry.plannedCommitment.installmentNumber}/${entry.plannedCommitment.totalInstallments}`
-                            : ''}
+                          {isPlannedCardPay ? (
+                            <>
+                              Estado de cuenta TDC
+                              {entry.plannedCardPayment?.isPartial ? ' · Remanente tras abono parcial' : ''}
+                              {entry.plannedCardPayment?.last4Digits ? ` · •••• ${entry.plannedCardPayment.last4Digits}` : ''}
+                            </>
+                          ) : (
+                            <>
+                              {TRANSACTION_TYPE_LABELS[entry.type]}
+                              {entry.isCommitmentOrigin && !isPlannedRow ? ' · Compromiso' : ''}
+                              {cat ? ` · ${cat.name}` : ''}
+                              {entry.subcategory ? ` / ${entry.subcategory}` : ''}
+                              {entry.plannedCommitment?.installmentNumber && entry.plannedCommitment?.totalInstallments
+                                ? ` · Cuota ${entry.plannedCommitment.installmentNumber}/${entry.plannedCommitment.totalInstallments}`
+                                : ''}
+                            </>
+                          )}
                         </p>
                       </td>
                       <td className="py-3 px-3 hidden md:table-cell text-zinc-600 dark:text-zinc-300 max-w-[200px]">
                         <span
                           className={`inline-flex items-center gap-1 truncate ${
-                            entry.isCreditCard ? 'text-indigo-600 dark:text-indigo-400' : ''
+                            entry.isCreditCard || isPlannedCardPay ? 'text-indigo-600 dark:text-indigo-400' : ''
                           }`}
                         >
-                          {entry.isCreditCard ? (
+                          {entry.isCreditCard || isPlannedCardPay ? (
                             <CreditCard className="w-3 h-3 shrink-0" />
                           ) : (
                             <Landmark className="w-3 h-3 shrink-0 text-zinc-400" />
@@ -337,7 +374,11 @@ export const TransactionsView: React.FC = () => {
                         </span>
                       </td>
                       <td className="py-3 px-3 hidden lg:table-cell whitespace-nowrap">
-                        {isPlannedRow ? (
+                        {isPlannedCardPay ? (
+                          <span className="font-medium text-indigo-600 dark:text-indigo-400">
+                            Pago TDC · Planificado
+                          </span>
+                        ) : isPlannedCommitment ? (
                           <span
                             className={`font-medium ${
                               entry.isCreditCard
@@ -376,16 +417,39 @@ export const TransactionsView: React.FC = () => {
                               ? 'text-teal-700 dark:text-teal-400'
                               : entry.type === 'transferencia'
                                 ? 'text-zinc-500'
-                                : isPlannedRow && entry.isCreditCard
+                                : isPlannedCardPay || (isPlannedCommitment && entry.isCreditCard)
                                   ? 'text-indigo-700 dark:text-indigo-300'
-                                  : isPlannedRow
+                                  : isPlannedCommitment
                                     ? 'text-zinc-600 dark:text-zinc-300'
                                     : 'text-zinc-900 dark:text-zinc-100'
                           }`}
                         />
                       </td>
                       <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap">
-                        {isPlannedRow && entry.plannedCommitment ? (
+                        {isPlannedCardPay && entry.plannedCardPayment ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cp = entry.plannedCardPayment!;
+                                openQuickCreate({
+                                  type: 'pago_tarjeta',
+                                  creditCardId: cp.cardId,
+                                  creditCardCycleKey: cp.cycleKey,
+                                  amountCents: cp.projectedAmountCents,
+                                  concept: `Pago ${cp.cardName} (${cp.cycleKey})`,
+                                  date: cp.paymentDate,
+                                  paymentMethod: 'transferencia',
+                                });
+                              }}
+                              title="Registrar pago de tarjeta"
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 cursor-pointer"
+                            >
+                              <CreditCard className="w-3.5 h-3.5" />
+                              <span>Pagar tarjeta</span>
+                            </button>
+                          </div>
+                        ) : isPlannedCommitment && entry.plannedCommitment ? (
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"

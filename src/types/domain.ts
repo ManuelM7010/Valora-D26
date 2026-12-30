@@ -194,6 +194,21 @@ export interface ProjectedCommitmentItem {
   routingLabel: string;
 }
 
+export interface ProjectedCardPaymentItem {
+  cardId: string;
+  cardName: string;
+  bank: string | null;
+  last4Digits: string | null;
+  cycleKey: string; // YYYY-MM
+  periodMonth: string; // YYYY-MM-01
+  paymentDate: string; // YYYY-MM-DD (clamped to month end)
+  paymentDay: number;
+  statementBalanceCents: number;
+  paidInMonthCents: number;
+  projectedAmountCents: number;
+  isPartial: boolean;
+}
+
 export interface Transaction {
   id: string;
   userId: string;
@@ -287,6 +302,7 @@ export interface DailyCashFlowPoint {
   isOverdraftProjected: boolean;
   transactions: Transaction[];
   plannedCommitments?: ProjectedCommitmentItem[];
+  plannedCardPayments?: ProjectedCardPaymentItem[];
 }
 
 export interface CreditCardCycleStatement {

@@ -40,7 +40,9 @@ export const CashFlowView: React.FC = () => {
         data.transactions,
         data.settings?.liquidityStartDate,
         data.commitments,
-        data.commitmentPayments
+        data.commitmentPayments,
+        [],
+        data.creditCards
       ),
     [
       selectedYear,
@@ -50,6 +52,7 @@ export const CashFlowView: React.FC = () => {
       data.settings?.liquidityStartDate,
       data.commitments,
       data.commitmentPayments,
+      data.creditCards,
     ]
   );
 
@@ -57,8 +60,14 @@ export const CashFlowView: React.FC = () => {
     () =>
       flow.points.map((p) => ({
         label: p.label,
+        date: p.date,
         real: p.realBalanceCents / 100,
         proyectado: p.projectedBalanceCents / 100,
+        cardPaymentsCents: (p.plannedCardPayments ?? []).reduce(
+          (sum, cp) => sum + cp.projectedAmountCents,
+          0
+        ),
+        cardPaymentsCount: (p.plannedCardPayments ?? []).length,
       })),
     [flow.points]
   );
@@ -67,7 +76,10 @@ export const CashFlowView: React.FC = () => {
     () =>
       onlyActivityDays
         ? flow.points.filter(
-            (p) => p.transactions.length > 0 || (p.plannedCommitments?.length ?? 0) > 0
+            (p) =>
+              p.transactions.length > 0 ||
+              (p.plannedCommitments?.length ?? 0) > 0 ||
+              (p.plannedCardPayments?.length ?? 0) > 0
           )
         : flow.points,
     [flow.points, onlyActivityDays]
@@ -197,16 +209,45 @@ export const CashFlowView: React.FC = () => {
               />
               <ReferenceLine y={0} stroke="#dc2626" strokeDasharray="4 4" strokeOpacity={0.7} />
               <Tooltip
-                contentStyle={{
-                  backgroundColor: isDark ? '#18181b' : '#ffffff',
-                  borderColor: isDark ? '#27272a' : '#e4e4e7',
-                  borderRadius: 10,
-                  fontSize: 12,
+                content={({ active, payload, label }) => {
+                  if (!active || !payload?.length) return null;
+                  const row = payload[0]?.payload as {
+                    date: string;
+                    real: number;
+                    proyectado: number;
+                    cardPaymentsCents: number;
+                    cardPaymentsCount: number;
+                  };
+                  return (
+                    <div className="rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2.5 text-xs shadow-sm space-y-1">
+                      <p className="font-mono font-medium text-zinc-700 dark:text-zinc-200">
+                        {formatDateDMY(row.date || String(label))}
+                      </p>
+                      <p className="flex items-center justify-between gap-4">
+                        <span className="text-zinc-500">Real</span>
+                        <span className="font-mono font-medium text-teal-700 dark:text-teal-400">
+                          {formatMoney(Math.round(row.real * 100), { symbol: currencySymbol })}
+                        </span>
+                      </p>
+                      <p className="flex items-center justify-between gap-4">
+                        <span className="text-zinc-500">Proyectado</span>
+                        <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                          {formatMoney(Math.round(row.proyectado * 100), { symbol: currencySymbol })}
+                        </span>
+                      </p>
+                      {row.cardPaymentsCents > 0 && (
+                        <p className="flex items-center justify-between gap-4 pt-1 border-t border-zinc-100 dark:border-zinc-800">
+                          <span className="text-indigo-600 dark:text-indigo-400">
+                            Pago TDC ({row.cardPaymentsCount})
+                          </span>
+                          <span className="font-mono font-medium text-indigo-600 dark:text-indigo-400">
+                            {formatMoney(-row.cardPaymentsCents, { symbol: currencySymbol, showSign: true })}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  );
                 }}
-                formatter={(value, name) => [
-                  formatMoney(Math.round(Number(value) * 100), { symbol: currencySymbol }),
-                  name === 'real' ? 'Real' : 'Proyectado',
-                ]}
               />
               <Area
                 type="monotone"
@@ -277,7 +318,11 @@ export const CashFlowView: React.FC = () => {
                 const isExpanded = expandedDate === pt.date;
                 const plannedNet = pt.plannedIncomeCents - pt.plannedExpenseCents;
                 const plannedCommitments = pt.plannedCommitments ?? [];
-                const hasTx = pt.transactions.length > 0 || plannedCommitments.length > 0;
+                const plannedCardPayments = pt.plannedCardPayments ?? [];
+                const hasTx =
+                  pt.transactions.length > 0 ||
+                  plannedCommitments.length > 0 ||
+                  plannedCardPayments.length > 0;
                 return (
                   <React.Fragment key={pt.date}>
                     <tr
@@ -403,6 +448,30 @@ export const CashFlowView: React.FC = () => {
                                   cents={-item.amountCents}
                                   showSign
                                   className="text-zinc-500 dark:text-zinc-400"
+                                />
+                              </div>
+                            ))}
+                            {plannedCardPayments.map((cp) => (
+                              <div
+                                key={`${cp.cardId}-${cp.periodMonth}`}
+                                className="flex items-center justify-between gap-4 text-xs py-1"
+                              >
+                                <div className="min-w-0 truncate">
+                                  <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                                    Pago {cp.cardName}
+                                  </span>
+                                  <span className="text-indigo-600 dark:text-indigo-400">
+                                    {' '}· Planificado · Pago TDC
+                                  </span>
+                                  <span className="text-zinc-500 dark:text-zinc-400">
+                                    {' '}· Ciclo {cp.cycleKey}
+                                    {cp.isPartial ? ' · Remanente' : ''}
+                                  </span>
+                                </div>
+                                <MoneyText
+                                  cents={-cp.projectedAmountCents}
+                                  showSign
+                                  className="text-indigo-600 dark:text-indigo-400 font-medium"
                                 />
                               </div>
                             ))}

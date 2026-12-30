@@ -10,9 +10,11 @@ export {
 } from './cashFlowEngine';
 
 export {
+  buildProjectedCardPaymentsForMonth,
   computeCreditCardStatement,
   computeTotalCardDebtCents,
   getCardCycleWindow,
+  resolveCardCycleDueInMonth,
   resolveCardCycleKey,
 } from './creditCardEngine';
 
@@ -24,7 +26,6 @@ export {
 export type { BudgetExecutionRow } from './reconciliationEngine';
 
 export {
-  buildMonthlyLedgerEntries,
   buildProjectedCommitmentsForMonth,
   COMMITMENT_PROJECTION_START_DATE,
   getCommitmentRoutingLabel,
@@ -33,4 +34,7 @@ export {
   mapCommitmentKindToTxType,
   periodMonthFromYearMonth,
 } from './commitmentProjection';
-export type { MonthlyLedgerEntry, RecurringRuleGuard } from './commitmentProjection';
+export type { RecurringRuleGuard } from './commitmentProjection';
+
+export { buildMonthlyLedgerEntries } from './ledgerEngine';
+export type { MonthlyLedgerEntry } from './ledgerEngine';

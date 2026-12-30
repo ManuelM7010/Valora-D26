@@ -2,7 +2,9 @@ import type {
   Account,
   Commitment,
   CommitmentPayment,
+  CreditCard,
   DailyCashFlowPoint,
+  ProjectedCardPaymentItem,
   ProjectedCommitmentItem,
   SavingsAccount,
   Transaction,
@@ -13,6 +15,7 @@ import {
   COMMITMENT_PROJECTION_START_DATE,
   type RecurringRuleGuard,
 } from './commitmentProjection';
+import { buildProjectedCardPaymentsForMonth } from './creditCardEngine';
 
 const LIQUID_INFLOW_TYPES = new Set(['ingreso', 'retiro_ahorro']);
 const LIQUID_OUTFLOW_TYPES = new Set([
@@ -276,7 +279,8 @@ export function buildDailyCashFlow(
   liquidityStartDate?: string | null,
   commitments: Commitment[] = [],
   commitmentPayments: CommitmentPayment[] = [],
-  recurringRules: RecurringRuleGuard[] = []
+  recurringRules: RecurringRuleGuard[] = [],
+  creditCards: CreditCard[] = []
 ): {
   points: DailyCashFlowPoint[];
   openingBalanceCents: number;
@@ -364,20 +368,44 @@ export function buildDailyCashFlow(
 
   // Proyectar compromisos pendientes banco/efectivo/ahorros en meses >= 2027-01-01 (sin TDC)
   const plannedCommitmentsByDay = new Map<string, ProjectedCommitmentItem[]>();
-  if (commitments.length > 0 && compareISO(firstDay, COMMITMENT_PROJECTION_START_DATE) >= 0) {
-    const projectedItems = buildProjectedCommitmentsForMonth(
-      year,
-      month,
-      commitments,
-      transactions,
-      commitmentPayments,
-      [],
-      { onlyBankFlow: true, recurringRules }
-    );
-    for (const item of projectedItems) {
-      const list = plannedCommitmentsByDay.get(item.dueDate) ?? [];
-      list.push(item);
-      plannedCommitmentsByDay.set(item.dueDate, list);
+  const plannedCardPaymentsByDay = new Map<string, ProjectedCardPaymentItem[]>();
+  const hasOpenAccountInMonth = Array.from(openDatesById.values()).some(
+    (openDate) => compareISO(monthEnd, openDate) >= 0
+  );
+
+  if (compareISO(firstDay, COMMITMENT_PROJECTION_START_DATE) >= 0 && hasOpenAccountInMonth) {
+    if (commitments.length > 0) {
+      const projectedItems = buildProjectedCommitmentsForMonth(
+        year,
+        month,
+        commitments,
+        transactions,
+        commitmentPayments,
+        creditCards,
+        { onlyBankFlow: true, recurringRules }
+      );
+      for (const item of projectedItems) {
+        const list = plannedCommitmentsByDay.get(item.dueDate) ?? [];
+        list.push(item);
+        plannedCommitmentsByDay.set(item.dueDate, list);
+      }
+    }
+
+    // Proyectar remanente de pago TDC en su fecha de pago efectiva (COALESCE(usual_payment_day, payment_due_day))
+    if (creditCards.length > 0) {
+      const projectedCardPays = buildProjectedCardPaymentsForMonth(
+        year,
+        month,
+        creditCards,
+        transactions,
+        commitments,
+        commitmentPayments
+      );
+      for (const cp of projectedCardPays) {
+        const list = plannedCardPaymentsByDay.get(cp.paymentDate) ?? [];
+        list.push(cp);
+        plannedCardPaymentsByDay.set(cp.paymentDate, list);
+      }
     }
   }
 
@@ -401,6 +429,7 @@ export function buildDailyCashFlow(
 
     const dayTxs = byDay.get(iso) ?? [];
     const dayPlannedCommitments = plannedCommitmentsByDay.get(iso) ?? [];
+    const dayPlannedCardPayments = plannedCardPaymentsByDay.get(iso) ?? [];
 
     let realIncome = 0;
     let realExpense = 0;
@@ -425,6 +454,12 @@ export function buildDailyCashFlow(
     for (const item of dayPlannedCommitments) {
       plannedExpense += item.amountCents;
       runningProjected -= item.amountCents;
+    }
+
+    // Sumar remanentes proyectados de pago TDC en su día de pago únicamente a la proyección
+    for (const cp of dayPlannedCardPayments) {
+      plannedExpense += cp.projectedAmountCents;
+      runningProjected -= cp.projectedAmountCents;
     }
 
     totalRealIncomeCents += realIncome;
@@ -452,6 +487,7 @@ export function buildDailyCashFlow(
       isOverdraftProjected,
       transactions: dayTxs,
       plannedCommitments: dayPlannedCommitments,
+      plannedCardPayments: dayPlannedCardPayments,
     });
   }
 
