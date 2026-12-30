@@ -1,10 +1,18 @@
 import type {
   Account,
+  Commitment,
+  CommitmentPayment,
   DailyCashFlowPoint,
+  ProjectedCommitmentItem,
   SavingsAccount,
   Transaction,
 } from '../types/domain';
 import { compareISO, daysInMonth, formatShortDM, getTodayISO, toISODate } from '../utils/date';
+import {
+  buildProjectedCommitmentsForMonth,
+  COMMITMENT_PROJECTION_START_DATE,
+  type RecurringRuleGuard,
+} from './commitmentProjection';
 
 const LIQUID_INFLOW_TYPES = new Set(['ingreso', 'retiro_ahorro']);
 const LIQUID_OUTFLOW_TYPES = new Set([
@@ -258,13 +266,17 @@ export function computeSavingsBalanceCents(
  * - Cuentas abiertas antes de month_start suman su saldo inicial en la apertura del día 1.
  * - Cuentas cuya fecha de apertura efectiva cae dentro del mes suman su saldo inicial exactamente ese día.
  * - Transacciones con status = 'cancelado' o 'borrador' se excluyen siempre.
+ * - Compromisos pendientes no-TDC se proyectan en meses >= 2027-01-01 evitando doble conteo.
  */
 export function buildDailyCashFlow(
   year: number,
   month: number,
   accounts: Account[],
   transactions: Transaction[],
-  liquidityStartDate?: string | null
+  liquidityStartDate?: string | null,
+  commitments: Commitment[] = [],
+  commitmentPayments: CommitmentPayment[] = [],
+  recurringRules: RecurringRuleGuard[] = []
 ): {
   points: DailyCashFlowPoint[];
   openingBalanceCents: number;
@@ -350,6 +362,25 @@ export function buildDailyCashFlow(
     byDay.set(txDate, list);
   }
 
+  // Proyectar compromisos pendientes banco/efectivo/ahorros en meses >= 2027-01-01 (sin TDC)
+  const plannedCommitmentsByDay = new Map<string, ProjectedCommitmentItem[]>();
+  if (commitments.length > 0 && compareISO(firstDay, COMMITMENT_PROJECTION_START_DATE) >= 0) {
+    const projectedItems = buildProjectedCommitmentsForMonth(
+      year,
+      month,
+      commitments,
+      transactions,
+      commitmentPayments,
+      [],
+      { onlyBankFlow: true, recurringRules }
+    );
+    for (const item of projectedItems) {
+      const list = plannedCommitmentsByDay.get(item.dueDate) ?? [];
+      list.push(item);
+      plannedCommitmentsByDay.set(item.dueDate, list);
+    }
+  }
+
   const points: DailyCashFlowPoint[] = [];
   let runningReal = openingBalance;
   let runningProjected = openingProjected;
@@ -369,6 +400,7 @@ export function buildDailyCashFlow(
     }
 
     const dayTxs = byDay.get(iso) ?? [];
+    const dayPlannedCommitments = plannedCommitmentsByDay.get(iso) ?? [];
 
     let realIncome = 0;
     let realExpense = 0;
@@ -387,6 +419,12 @@ export function buildDailyCashFlow(
         else plannedExpense += Math.abs(delta);
       }
       runningProjected += delta;
+    }
+
+    // Sumar compromisos bancarios/efectivo/ahorros pendientes únicamente a la proyección
+    for (const item of dayPlannedCommitments) {
+      plannedExpense += item.amountCents;
+      runningProjected -= item.amountCents;
     }
 
     totalRealIncomeCents += realIncome;
@@ -413,6 +451,7 @@ export function buildDailyCashFlow(
       isOverdraftReal,
       isOverdraftProjected,
       transactions: dayTxs,
+      plannedCommitments: dayPlannedCommitments,
     });
   }
 

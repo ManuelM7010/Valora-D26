@@ -4,6 +4,8 @@ import type {
   DbBudgetRow,
   DbCategoryRow,
   DbCommitmentMonthlyOverride,
+  DbCommitmentPaymentRow,
+  DbCommitmentPaymentStatus,
   DbCommitmentRow,
   DbCreditCardRow,
   DbItemBudgetRow,
@@ -24,6 +26,8 @@ import type {
   Commitment,
   CommitmentInput,
   CommitmentMonthlyOverride,
+  CommitmentPayment,
+  CommitmentPaymentInput,
   CreditCard,
   CreditCardInput,
   ItemBudget,
@@ -370,6 +374,53 @@ export function mapCommitmentToDb(input: Partial<CommitmentInput>): Partial<DbCo
   if (input.status !== undefined) out.status = input.status;
   if (input.isIndefinite !== undefined) out.is_indefinite = Boolean(input.isIndefinite);
   if (input.monthlyOverrides !== undefined) out.monthly_overrides = mapOverridesToDb(input.monthlyOverrides);
+  if (input.notes !== undefined) out.notes = input.notes?.trim() || null;
+  return out;
+}
+
+/* ---------- Commitment Payments ---------- */
+function normalizePaymentStatus(raw: string | null | undefined): DbCommitmentPaymentStatus {
+  if (raw === 'realizado' || raw === 'omitido' || raw === 'pendiente') return raw;
+  return 'pendiente';
+}
+
+export function mapCommitmentPaymentFromDb(row: DbCommitmentPaymentRow): CommitmentPayment {
+  const periodMonthRaw = (row.period_month || '').slice(0, 10);
+  const periodMonth = /^\d{4}-\d{2}$/.test(periodMonthRaw.slice(0, 7))
+    ? `${periodMonthRaw.slice(0, 7)}-01`
+    : periodMonthRaw;
+  return {
+    id: row.id,
+    userId: row.user_id,
+    commitmentId: row.commitment_id,
+    periodMonth,
+    status: normalizePaymentStatus(row.status),
+    paidDate: row.paid_date ? row.paid_date.slice(0, 10) : null,
+    amountCents: row.amount_cents != null ? toSafeInt(row.amount_cents) : null,
+    transactionId: row.transaction_id ?? null,
+    cycleKey: row.cycle_key ?? null,
+    notes: row.notes ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function mapCommitmentPaymentToDb(
+  input: Partial<CommitmentPaymentInput>
+): Partial<DbCommitmentPaymentRow> {
+  const out: Partial<DbCommitmentPaymentRow> = {};
+  if (input.commitmentId !== undefined) out.commitment_id = input.commitmentId;
+  if (input.periodMonth !== undefined) {
+    const clean = input.periodMonth.slice(0, 7);
+    out.period_month = /^\d{4}-\d{2}$/.test(clean) ? `${clean}-01` : input.periodMonth.slice(0, 10);
+  }
+  if (input.status !== undefined) out.status = normalizePaymentStatus(input.status);
+  if (input.paidDate !== undefined) out.paid_date = input.paidDate ? input.paidDate.slice(0, 10) : null;
+  if (input.amountCents !== undefined) {
+    out.amount_cents = input.amountCents == null ? null : Math.max(0, toSafeInt(input.amountCents));
+  }
+  if (input.transactionId !== undefined) out.transaction_id = input.transactionId || null;
+  if (input.cycleKey !== undefined) out.cycle_key = input.cycleKey || null;
   if (input.notes !== undefined) out.notes = input.notes?.trim() || null;
   return out;
 }

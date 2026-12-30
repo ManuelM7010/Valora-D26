@@ -1,5 +1,13 @@
-import type { CreditCard, CreditCardCycleStatement, Transaction } from '../types/domain';
+import type {
+  Commitment,
+  CommitmentPayment,
+  CreditCard,
+  CreditCardCycleStatement,
+  ProjectedCommitmentItem,
+  Transaction,
+} from '../types/domain';
 import { addDaysISO, addMonths, compareISO, cycleKeyFromYearMonth, parseCycleKey, parseISODate, toISODate } from '../utils/date';
+import { buildProjectedCommitmentsForMonth } from './commitmentProjection';
 
 /**
  * Calcula las fechas exactas de inicio, cierre y vencimiento de pago para un ciclo YYYY-MM.
@@ -37,11 +45,15 @@ export function resolveCardCycleKey(card: CreditCard, txDateISO: string): string
 
 /**
  * Calcula el estado de cuenta completo de una tarjeta para un ciclo YYYY-MM en centavos enteros.
+ * Incluye compromisos pendientes con payment_method = 'tarjeta_credito' del ciclo correspondiente
+ * sin duplicar los ya registrados como transacciones (cuota_tarjeta / commitment_id) y sin afectar caja bancaria.
  */
 export function computeCreditCardStatement(
   card: CreditCard,
   cycleKey: string,
-  transactions: Transaction[]
+  transactions: Transaction[],
+  commitments: Commitment[] = [],
+  commitmentPayments: CommitmentPayment[] = []
 ): CreditCardCycleStatement {
   const { periodStart, periodEnd, dueDate } = getCardCycleWindow(card, cycleKey);
 
@@ -100,8 +112,46 @@ export function computeCreditCardStatement(
     }
   }
 
+  // Proyectar compromisos TDC pendientes que caigan dentro de este ciclo (evita doble conteo)
+  const projectedCharges: ProjectedCommitmentItem[] = [];
+  if (commitments.length > 0) {
+    const cardCommitments = commitments.filter((c) => c.creditCardId === card.id);
+    if (cardCommitments.length > 0) {
+      const startParts = parseISODate(periodStart);
+      const endParts = parseISODate(periodEnd);
+      const candidateMonths: Array<{ year: number; month: number }> = [
+        { year: startParts.year, month: startParts.month },
+      ];
+      if (startParts.year !== endParts.year || startParts.month !== endParts.month) {
+        candidateMonths.push({ year: endParts.year, month: endParts.month });
+      }
+      const seenKeys = new Set<string>();
+      for (const ym of candidateMonths) {
+        const items = buildProjectedCommitmentsForMonth(
+          ym.year,
+          ym.month,
+          cardCommitments,
+          cardTxs,
+          commitmentPayments,
+          [card],
+          { onlyCreditCard: true }
+        );
+        for (const item of items) {
+          if (item.cardCycleKey !== cycleKey) continue;
+          const dedupKey = `${item.commitmentId}:${item.periodMonth}`;
+          if (seenKeys.has(dedupKey)) continue;
+          seenKeys.add(dedupKey);
+          projectedCharges.push(item);
+        }
+      }
+    }
+  }
+
+  const projectedChargesCents = projectedCharges.reduce((sum, item) => sum + item.amountCents, 0);
+
   const previousBalanceCents = Math.max(0, previousChargesCents - previousPaymentsCents);
-  const statementGrossCents = previousBalanceCents + purchasesCents + installmentsCents;
+  const statementGrossCents =
+    previousBalanceCents + purchasesCents + installmentsCents + projectedChargesCents;
   const statementBalanceCents = Math.max(0, statementGrossCents - paymentsAppliedCents);
   const totalDebtCents = Math.max(0, statementBalanceCents + futureChargesCents);
   const availableCreditCents = Math.max(0, card.limitCents - totalDebtCents);
@@ -117,6 +167,7 @@ export function computeCreditCardStatement(
     previousBalanceCents,
     purchasesCents,
     installmentsCents,
+    projectedChargesCents,
     paymentsAppliedCents,
     statementBalanceCents,
     totalDebtCents,
@@ -125,6 +176,7 @@ export function computeCreditCardStatement(
     isPaidInFull: statementGrossCents > 0 && statementBalanceCents === 0,
     cycleTransactions: cycleTransactions.sort((a, b) => compareISO(b.date, a.date)),
     paymentTransactions: paymentTransactions.sort((a, b) => compareISO(b.date, a.date)),
+    projectedCharges: projectedCharges.sort((a, b) => compareISO(a.dueDate, b.dueDate)),
   };
 }
 
@@ -134,9 +186,17 @@ export function computeCreditCardStatement(
 export function computeTotalCardDebtCents(
   cards: CreditCard[],
   cycleKey: string,
-  transactions: Transaction[]
+  transactions: Transaction[],
+  commitments: Commitment[] = [],
+  commitmentPayments: CommitmentPayment[] = []
 ): number {
   return cards
     .filter((c) => c.isActive)
-    .reduce((sum, card) => sum + computeCreditCardStatement(card, cycleKey, transactions).totalDebtCents, 0);
+    .reduce(
+      (sum, card) =>
+        sum +
+        computeCreditCardStatement(card, cycleKey, transactions, commitments, commitmentPayments)
+          .totalDebtCents,
+      0
+    );
 }

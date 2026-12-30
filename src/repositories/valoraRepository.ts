@@ -4,6 +4,7 @@ import type {
   DbAppSettingsRow,
   DbBudgetRow,
   DbCategoryRow,
+  DbCommitmentPaymentRow,
   DbCommitmentRow,
   DbCreditCardRow,
   DbItemBudgetRow,
@@ -22,6 +23,8 @@ import type {
   CategoryInput,
   Commitment,
   CommitmentInput,
+  CommitmentPayment,
+  CommitmentPaymentStatus,
   CreditCard,
   CreditCardInput,
   ItemBudget,
@@ -44,6 +47,8 @@ import {
   mapCategoryFromDb,
   mapCategoryToDb,
   mapCommitmentFromDb,
+  mapCommitmentPaymentFromDb,
+  mapCommitmentPaymentToDb,
   mapCommitmentToDb,
   mapCreditCardFromDb,
   mapCreditCardToDb,
@@ -114,6 +119,7 @@ export async function fetchAllUserData(userId: string): Promise<FetchAllResult> 
     rawBudgets,
     rawItemBudgets,
     rawCommitments,
+    rawCommitmentPayments,
     rawTransactions,
     rawCloses,
     rawSettings,
@@ -125,13 +131,15 @@ export async function fetchAllUserData(userId: string): Promise<FetchAllResult> 
     safeSelect<DbBudgetRow>('budgets'),
     safeSelect<DbItemBudgetRow>('item_budgets'),
     safeSelect<DbCommitmentRow>('commitments'),
+    safeSelect<DbCommitmentPaymentRow>('commitment_payments'),
     safeSelect<DbTransactionRow>('transactions'),
     safeSelect<DbMonthlyCloseRow>('monthly_closes'),
     safeSelect<DbAppSettingsRow>('app_settings'),
   ]);
 
-  // Si todas las 10 tablas fallaron, propagar un error consolidado detallado
-  if (warnings.length === 10) {
+  const totalTables = 11;
+  // Si todas las tablas fallaron, propagar un error consolidado detallado
+  if (warnings.length === totalTables) {
     const first = warnings[0];
     throw normalizeSupabaseError(
       { code: first.code, message: first.message, details: first.details },
@@ -153,6 +161,17 @@ export async function fetchAllUserData(userId: string): Promise<FetchAllResult> 
     .map(mapItemBudgetFromDb)
     .sort((a, b) => b.year - a.year || b.month - a.month);
   const commitments = rawCommitments.map(mapCommitmentFromDb).sort((a, b) => a.title.localeCompare(b.title));
+  const commitmentPayments = rawCommitmentPayments
+    .map(mapCommitmentPaymentFromDb)
+    .sort((a, b) =>
+      b.periodMonth > a.periodMonth
+        ? 1
+        : b.periodMonth < a.periodMonth
+          ? -1
+          : b.createdAt > a.createdAt
+            ? 1
+            : -1
+    );
   const transactions = rawTransactions
     .map(mapTransactionFromDb)
     .sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : b.createdAt > a.createdAt ? 1 : -1));
@@ -170,6 +189,7 @@ export async function fetchAllUserData(userId: string): Promise<FetchAllResult> 
       budgets,
       itemBudgets,
       commitments,
+      commitmentPayments,
       transactions,
       monthlyCloses,
       settings,
@@ -594,6 +614,112 @@ export const settingsRepo = {
     }
   },
 };
+
+/* ---------------- Commitment Payments ---------------- */
+export const commitmentPaymentsRepo = {
+  async listByPeriodMonth(userId: string, periodMonth: string): Promise<CommitmentPayment[]> {
+    try {
+      const normalized = `${periodMonth.slice(0, 7)}-01`;
+      const { data, error } = await requireSupabaseClient()
+        .from('commitment_payments')
+        .select('*')
+        .eq('user_id', userId)
+        .eq('period_month', normalized);
+      if (error) throw error;
+      return ((data ?? []) as DbCommitmentPaymentRow[]).map(mapCommitmentPaymentFromDb);
+    } catch (err) {
+      throw normalizeSupabaseError(err, 'consultar los pagos de compromisos del mes', 'commitment_payments');
+    }
+  },
+  async upsertStatus(
+    userId: string,
+    params: {
+      commitmentId: string;
+      periodMonth: string; // YYYY-MM-01
+      status: CommitmentPaymentStatus;
+      amountCents?: number | null;
+      paidDate?: string | null;
+      cycleKey?: string | null;
+      notes?: string | null;
+    }
+  ): Promise<CommitmentPayment> {
+    try {
+      const client = requireSupabaseClient();
+      const normalizedPeriod = `${params.periodMonth.slice(0, 7)}-01`;
+      const payload = {
+        user_id: userId,
+        ...mapCommitmentPaymentToDb({
+          commitmentId: params.commitmentId,
+          periodMonth: normalizedPeriod,
+          status: params.status,
+          amountCents: params.amountCents,
+          paidDate: params.paidDate,
+          cycleKey: params.cycleKey,
+          notes: params.notes,
+        }),
+      };
+
+      const { data: existing } = await client
+        .from('commitment_payments')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('commitment_id', params.commitmentId)
+        .eq('period_month', normalizedPeriod)
+        .maybeSingle();
+
+      if (existing?.id) {
+        const { data, error } = await client
+          .from('commitment_payments')
+          .update(payload)
+          .eq('id', existing.id)
+          .eq('user_id', userId)
+          .select('*')
+          .single();
+        if (error) throw error;
+        return mapCommitmentPaymentFromDb(data as DbCommitmentPaymentRow);
+      }
+
+      const { data, error } = await client
+        .from('commitment_payments')
+        .insert(payload)
+        .select('*')
+        .single();
+      if (error) throw error;
+      return mapCommitmentPaymentFromDb(data as DbCommitmentPaymentRow);
+    } catch (err) {
+      throw normalizeSupabaseError(err, 'actualizar el estado mensual del compromiso', 'commitment_payments');
+    }
+  },
+};
+
+/* ---------------- RPC: pay_commitment_period ---------------- */
+export interface PayCommitmentPeriodParams {
+  commitmentId: string;
+  periodMonth: string; // YYYY-MM-01
+  paidDate: string; // YYYY-MM-DD
+  amountCents: number; // entero en centavos
+  cycleKey?: string | null;
+  notes?: string | null;
+}
+
+export async function payCommitmentPeriodRpc(params: PayCommitmentPeriodParams): Promise<unknown> {
+  try {
+    const client = requireSupabaseClient();
+    const normalizedPeriod = `${params.periodMonth.slice(0, 7)}-01`;
+    const { data, error } = await client.rpc('pay_commitment_period', {
+      p_commitment_id: params.commitmentId,
+      p_period_month: normalizedPeriod,
+      p_paid_date: params.paidDate.slice(0, 10),
+      p_amount_cents: Math.max(0, Math.round(params.amountCents)),
+      p_cycle_key: params.cycleKey ? params.cycleKey.trim() : null,
+      p_notes: params.notes?.trim() || null,
+    });
+    if (error) throw error;
+    return data;
+  } catch (err) {
+    throw normalizeSupabaseError(err, 'registrar el pago del compromiso', 'pay_commitment_period');
+  }
+}
 
 /* ---------------- RPC: project_month_cashflow ---------------- */
 export async function projectMonthCashflowRpc(

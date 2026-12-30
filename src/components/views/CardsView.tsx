@@ -44,9 +44,15 @@ export const CardsView: React.FC = () => {
     () =>
       data.creditCards.map((card) => ({
         card,
-        statement: computeCreditCardStatement(card, cycleKey, data.transactions),
+        statement: computeCreditCardStatement(
+          card,
+          cycleKey,
+          data.transactions,
+          data.commitments,
+          data.commitmentPayments
+        ),
       })),
-    [data.creditCards, cycleKey, data.transactions]
+    [data.creditCards, cycleKey, data.transactions, data.commitments, data.commitmentPayments]
   );
 
   const activeEntry = useMemo(() => {
@@ -283,7 +289,7 @@ export const CardsView: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-4 pt-4 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 text-xs">
                   <div>
                     <span className="text-zinc-500">Saldo previo:</span>{' '}
                     <MoneyText cents={activeEntry.statement.previousBalanceCents} className="font-medium" />
@@ -296,13 +302,20 @@ export const CardsView: React.FC = () => {
                     <span className="text-zinc-500">Cuotas del ciclo:</span>{' '}
                     <MoneyText cents={activeEntry.statement.installmentsCents} className="font-medium" />
                   </div>
+                  <div>
+                    <span className="text-zinc-500">Compromisos TDC:</span>{' '}
+                    <MoneyText
+                      cents={activeEntry.statement.projectedChargesCents ?? 0}
+                      className="font-medium text-indigo-600 dark:text-indigo-400"
+                    />
+                  </div>
                 </div>
               </section>
 
-              {/* Cycle Transactions */}
+              {/* Cycle Transactions & Projected TDC Commitments */}
               <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
                 <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
-                  <h3 className="font-display text-sm font-semibold">Movimientos y pagos del ciclo</h3>
+                  <h3 className="font-display text-sm font-semibold">Movimientos y compromisos del ciclo</h3>
                   <button
                     type="button"
                     onClick={() =>
@@ -320,34 +333,65 @@ export const CardsView: React.FC = () => {
                 </div>
 
                 <div className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
-                  {[...activeEntry.statement.cycleTransactions, ...activeEntry.statement.paymentTransactions].length ===
-                  0 ? (
+                  {[
+                    ...activeEntry.statement.cycleTransactions,
+                    ...activeEntry.statement.paymentTransactions,
+                  ].length === 0 && (activeEntry.statement.projectedCharges?.length ?? 0) === 0 ? (
                     <p className="py-8 text-center text-xs text-zinc-500">
-                      Sin movimientos asignados a este ciclo ({cycleKey}).
+                      Sin movimientos ni compromisos proyectados en este ciclo ({cycleKey}).
                     </p>
                   ) : (
-                    [...activeEntry.statement.cycleTransactions, ...activeEntry.statement.paymentTransactions]
-                      .sort((a, b) => (b.date > a.date ? 1 : -1))
-                      .map((tx) => {
-                        const isPayment = tx.type === 'pago_tarjeta' || tx.type === 'ingreso';
-                        return (
-                          <div key={tx.id} className="px-5 py-3 flex items-center justify-between gap-4 text-xs">
-                            <div className="min-w-0">
-                              <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">{tx.concept}</p>
-                              <p className="text-zinc-500 dark:text-zinc-400">
-                                {formatDateDMY(tx.date)} · {isPayment ? 'Abono / Reembolso' : tx.type === 'cuota_tarjeta' ? 'Cuota' : 'Compra'}
-                              </p>
+                    <>
+                      {[...activeEntry.statement.cycleTransactions, ...activeEntry.statement.paymentTransactions]
+                        .sort((a, b) => (b.date > a.date ? 1 : -1))
+                        .map((tx) => {
+                          const isPayment = tx.type === 'pago_tarjeta' || tx.type === 'ingreso';
+                          return (
+                            <div key={tx.id} className="px-5 py-3 flex items-center justify-between gap-4 text-xs">
+                              <div className="min-w-0">
+                                <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">{tx.concept}</p>
+                                <p className="text-zinc-500 dark:text-zinc-400">
+                                  {formatDateDMY(tx.date)} ·{' '}
+                                  {isPayment
+                                    ? 'Abono / Reembolso'
+                                    : tx.type === 'cuota_tarjeta'
+                                      ? 'Cuota registrada'
+                                      : 'Compra'}
+                                  {tx.status === 'planificado' ? ' · Planificado' : ' · Realizado'}
+                                </p>
+                              </div>
+                              <MoneyText
+                                cents={isPayment ? -tx.amountCents : tx.amountCents}
+                                showSign={isPayment}
+                                className={`font-semibold shrink-0 ${
+                                  isPayment ? 'text-teal-700 dark:text-teal-400' : 'text-zinc-900 dark:text-zinc-100'
+                                }`}
+                              />
                             </div>
-                            <MoneyText
-                              cents={isPayment ? -tx.amountCents : tx.amountCents}
-                              showSign={isPayment}
-                              className={`font-semibold shrink-0 ${
-                                isPayment ? 'text-teal-700 dark:text-teal-400' : 'text-zinc-900 dark:text-zinc-100'
-                              }`}
-                            />
+                          );
+                        })}
+
+                      {(activeEntry.statement.projectedCharges ?? []).map((item) => (
+                        <div
+                          key={`${item.commitmentId}-${item.periodMonth}`}
+                          className="px-5 py-3 flex items-center justify-between gap-4 text-xs bg-indigo-50/30 dark:bg-indigo-950/15"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">{item.title}</p>
+                            <p className="text-indigo-600 dark:text-indigo-400">
+                              {formatDateDMY(item.dueDate)} · Proyectado · compromiso TDC
+                              {item.installmentNumber && item.totalInstallments
+                                ? ` · Cuota ${item.installmentNumber}/${item.totalInstallments}`
+                                : ''}
+                            </p>
                           </div>
-                        );
-                      })
+                          <MoneyText
+                            cents={item.amountCents}
+                            className="font-semibold shrink-0 text-indigo-700 dark:text-indigo-300"
+                          />
+                        </div>
+                      ))}
+                    </>
                   )}
                 </div>
               </section>

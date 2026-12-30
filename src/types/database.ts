@@ -8,6 +8,7 @@ export type DbCategoryType = 'ingreso' | 'gasto';
 export type DbCommitmentKind = 'installment' | 'loan' | 'subscription' | 'service';
 export type DbCommitmentFrequency = 'mensual' | 'quincenal' | 'semanal' | 'bimestral' | 'trimestral' | 'anual' | 'unica';
 export type DbCommitmentStatus = 'activo' | 'pausado' | 'pagado' | 'cancelado';
+export type DbCommitmentPaymentStatus = 'pendiente' | 'realizado' | 'omitido';
 
 export type DbTransactionType =
   | 'ingreso'
@@ -157,6 +158,21 @@ export interface DbCommitmentRow {
   updated_at: string;
 }
 
+export interface DbCommitmentPaymentRow {
+  id: string;
+  user_id: string;
+  commitment_id: string;
+  period_month: string; // YYYY-MM-01
+  status: DbCommitmentPaymentStatus | string;
+  paid_date: string | null;
+  amount_cents: number | null;
+  transaction_id: string | null;
+  cycle_key: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface DbTransactionRow {
   id: string;
   user_id: string;
@@ -229,6 +245,7 @@ export type TableName =
   | 'budgets'
   | 'item_budgets'
   | 'commitments'
+  | 'commitment_payments'
   | 'transactions'
   | 'monthly_closes'
   | 'app_settings';

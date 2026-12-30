@@ -3,14 +3,17 @@ import {
   accountsRepo,
   budgetsRepo,
   categoriesRepo,
+  commitmentPaymentsRepo,
   commitmentsRepo,
   creditCardsRepo,
   fetchAllUserData,
   itemBudgetsRepo,
   monthlyClosesRepo,
+  payCommitmentPeriodRpc,
   savingsRepo,
   settingsRepo,
   transactionsRepo,
+  type PayCommitmentPeriodParams,
   type TableLoadWarning,
 } from '../repositories/valoraRepository';
 import type {
@@ -20,6 +23,7 @@ import type {
   BudgetInput,
   CategoryInput,
   CommitmentInput,
+  CommitmentPaymentStatus,
   CreditCardInput,
   ItemBudgetInput,
   MonthlyCloseInput,
@@ -44,6 +48,7 @@ const EMPTY_DATASET: ValoraDataset = {
   budgets: [],
   itemBudgets: [],
   commitments: [],
+  commitmentPayments: [],
   transactions: [],
   monthlyCloses: [],
   settings: null,
@@ -111,6 +116,14 @@ interface ValoraContextValue {
   createCommitment: (input: CommitmentInput) => Promise<void>;
   updateCommitment: (id: string, patch: Partial<CommitmentInput>) => Promise<void>;
   deleteCommitment: (id: string) => Promise<void>;
+  payCommitmentPeriod: (params: PayCommitmentPeriodParams) => Promise<void>;
+  updateCommitmentPaymentStatus: (params: {
+    commitmentId: string;
+    periodMonth: string;
+    status: CommitmentPaymentStatus;
+    notes?: string | null;
+    cycleKey?: string | null;
+  }) => Promise<void>;
 
   createTransaction: (input: TransactionInput) => Promise<void>;
   updateTransaction: (id: string, patch: Partial<TransactionInput>) => Promise<void>;
@@ -569,8 +582,56 @@ export const ValoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (id: string) => {
       try {
         await commitmentsRepo.remove(requireUserId(), id);
-        setData((d) => ({ ...d, commitments: d.commitments.filter((c) => c.id !== id) }));
+        setData((d) => ({
+          ...d,
+          commitments: d.commitments.filter((c) => c.id !== id),
+          commitmentPayments: d.commitmentPayments.filter((p) => p.commitmentId !== id),
+        }));
         notify('Compromiso eliminado.');
+      } catch (err) {
+        handleMutationError(err);
+      }
+    },
+    [requireUserId, notify, handleMutationError]
+  );
+
+  const payCommitmentPeriod = useCallback(
+    async (params: PayCommitmentPeriodParams) => {
+      try {
+        await payCommitmentPeriodRpc(params);
+        await refresh();
+        notify('Pago del compromiso registrado y conciliado.');
+      } catch (err) {
+        handleMutationError(err);
+      }
+    },
+    [refresh, notify, handleMutationError]
+  );
+
+  const updateCommitmentPaymentStatus = useCallback(
+    async (params: {
+      commitmentId: string;
+      periodMonth: string;
+      status: CommitmentPaymentStatus;
+      notes?: string | null;
+      cycleKey?: string | null;
+    }) => {
+      try {
+        const updated = await commitmentPaymentsRepo.upsertStatus(requireUserId(), params);
+        setData((d) => {
+          const exists = d.commitmentPayments.some((p) => p.id === updated.id);
+          return {
+            ...d,
+            commitmentPayments: exists
+              ? d.commitmentPayments.map((p) => (p.id === updated.id ? updated : p))
+              : [updated, ...d.commitmentPayments],
+          };
+        });
+        notify(
+          params.status === 'omitido'
+            ? 'Compromiso marcado como omitido en este mes.'
+            : 'Estado mensual del compromiso actualizado.'
+        );
       } catch (err) {
         handleMutationError(err);
       }
@@ -753,6 +814,8 @@ export const ValoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       createCommitment,
       updateCommitment,
       deleteCommitment,
+      payCommitmentPeriod,
+      updateCommitmentPaymentStatus,
       createTransaction,
       updateTransaction,
       approveDraft,
@@ -811,6 +874,8 @@ export const ValoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       createCommitment,
       updateCommitment,
       deleteCommitment,
+      payCommitmentPeriod,
+      updateCommitmentPaymentStatus,
       createTransaction,
       updateTransaction,
       approveDraft,

@@ -3,6 +3,7 @@ import type {
   DbCategoryType,
   DbCommitmentFrequency,
   DbCommitmentKind,
+  DbCommitmentPaymentStatus,
   DbCommitmentStatus,
   DbPaymentMethod,
   DbTheme,
@@ -15,6 +16,7 @@ export type CategoryType = DbCategoryType;
 export type CommitmentKind = DbCommitmentKind;
 export type CommitmentFrequency = DbCommitmentFrequency;
 export type CommitmentStatus = DbCommitmentStatus;
+export type CommitmentPaymentStatus = DbCommitmentPaymentStatus;
 export type TransactionType = DbTransactionType;
 export type TransactionStatus = DbTransactionStatus;
 export type PaymentMethod = DbPaymentMethod;
@@ -159,6 +161,39 @@ export interface Commitment {
   updatedAt: string;
 }
 
+export interface CommitmentPayment {
+  id: string;
+  userId: string;
+  commitmentId: string;
+  periodMonth: string; // YYYY-MM-01
+  status: CommitmentPaymentStatus;
+  paidDate: string | null;
+  amountCents: number | null;
+  transactionId: string | null;
+  cycleKey: string | null;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectedCommitmentItem {
+  commitmentId: string;
+  title: string;
+  kind: CommitmentKind;
+  provider: string | null;
+  periodMonth: string; // YYYY-MM-01
+  dueDate: string; // YYYY-MM-DD
+  amountCents: number;
+  paymentMethod: PaymentMethod | string | null;
+  accountId: string | null;
+  creditCardId: string | null;
+  cardCycleKey: string | null;
+  isCreditCard: boolean;
+  installmentNumber: number | null;
+  totalInstallments: number | null;
+  routingLabel: string;
+}
+
 export interface Transaction {
   id: string;
   userId: string;
@@ -231,6 +266,7 @@ export type CategoryInput = Omit<Category, 'id' | 'userId' | 'createdAt' | 'upda
 export type BudgetInput = Omit<Budget, 'id' | 'userId' | 'createdAt' | 'updatedAt'>;
 export type ItemBudgetInput = Omit<ItemBudget, 'id' | 'userId' | 'createdAt' | 'updatedAt'>;
 export type CommitmentInput = Omit<Commitment, 'id' | 'userId' | 'createdAt' | 'updatedAt'>;
+export type CommitmentPaymentInput = Omit<CommitmentPayment, 'id' | 'userId' | 'createdAt' | 'updatedAt'>;
 export type TransactionInput = Omit<Transaction, 'id' | 'userId' | 'createdAt' | 'updatedAt'>;
 export type MonthlyCloseInput = Omit<MonthlyClose, 'id' | 'userId' | 'createdAt' | 'updatedAt'>;
 export type AppSettingsInput = Omit<AppSettings, 'id' | 'userId' | 'createdAt' | 'updatedAt'>;
@@ -250,6 +286,7 @@ export interface DailyCashFlowPoint {
   isOverdraftReal: boolean;
   isOverdraftProjected: boolean;
   transactions: Transaction[];
+  plannedCommitments?: ProjectedCommitmentItem[];
 }
 
 export interface CreditCardCycleStatement {
@@ -261,6 +298,7 @@ export interface CreditCardCycleStatement {
   previousBalanceCents: number;
   purchasesCents: number;
   installmentsCents: number;
+  projectedChargesCents?: number;
   paymentsAppliedCents: number;
   statementBalanceCents: number; // Pago para no generar intereses
   totalDebtCents: number; // Deuda acumulada incluyendo ciclo siguiente
@@ -269,15 +307,25 @@ export interface CreditCardCycleStatement {
   isPaidInFull: boolean;
   cycleTransactions: Transaction[];
   paymentTransactions: Transaction[];
+  projectedCharges?: ProjectedCommitmentItem[];
 }
 
 export interface CommitmentReconciliation {
   commitment: Commitment;
+  periodMonth: string; // YYYY-MM-01
   expectedAmountCents: number;
   paidAmountCents: number;
   differenceCents: number;
   dueDate: string;
   status: 'conciliado' | 'parcial' | 'pendiente' | 'vencido' | 'omitido';
+  paymentStatus: CommitmentPaymentStatus;
+  paymentRecord: CommitmentPayment | null;
+  isCreditCard: boolean;
+  cardCycleKey: string | null;
+  routingLabel: string;
+  installmentLabel: string | null;
+  isCompleted: boolean;
+  isActiveInMonth: boolean;
   matchedTransactions: Transaction[];
 }
 
@@ -289,6 +337,7 @@ export interface ValoraDataset {
   budgets: Budget[];
   itemBudgets: ItemBudget[];
   commitments: Commitment[];
+  commitmentPayments: CommitmentPayment[];
   transactions: Transaction[];
   monthlyCloses: MonthlyClose[];
   settings: AppSettings | null;

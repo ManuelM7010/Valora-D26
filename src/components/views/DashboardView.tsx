@@ -59,7 +59,13 @@ export const DashboardView: React.FC = () => {
       monthEnd,
       data.settings?.liquidityStartDate
     );
-    const cardDebt = computeTotalCardDebtCents(data.creditCards, cycleKey, data.transactions);
+    const cardDebt = computeTotalCardDebtCents(
+      data.creditCards,
+      cycleKey,
+      data.transactions,
+      data.commitments,
+      data.commitmentPayments
+    );
     const savingsTotal = data.savingsAccounts
       .filter((s) => !s.isArchived)
       .reduce((sum, s) => sum + computeSavingsBalanceCents(s, data.transactions), 0);
@@ -70,7 +76,9 @@ export const DashboardView: React.FC = () => {
       selectedMonth,
       data.accounts,
       data.transactions,
-      data.settings?.liquidityStartDate
+      data.settings?.liquidityStartDate,
+      data.commitments,
+      data.commitmentPayments
     );
 
     const accountBalances = data.accounts
@@ -88,7 +96,9 @@ export const DashboardView: React.FC = () => {
       selectedYear,
       selectedMonth,
       data.commitments,
-      data.transactions
+      data.transactions,
+      data.commitmentPayments,
+      data.creditCards
     );
     const pendingCommitments = reconciliations.filter(
       (r) => r.status === 'pendiente' || r.status === 'vencido' || r.status === 'parcial'
@@ -461,6 +471,10 @@ export const DashboardView: React.FC = () => {
                         }
                       >
                         {rec.status === 'vencido' ? 'Vencido' : rec.status === 'parcial' ? 'Pago parcial' : 'Pendiente'}
+                      </span>
+                      {' · '}
+                      <span className={rec.isCreditCard ? 'text-indigo-600 dark:text-indigo-400' : 'text-teal-700 dark:text-teal-400'}>
+                        {rec.isCreditCard ? 'TDC' : 'Flujo banco'}
                       </span>
                     </p>
                   </div>

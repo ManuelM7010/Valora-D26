@@ -3,83 +3,176 @@ import type {
   Budget,
   Category,
   Commitment,
+  CommitmentPayment,
+  CommitmentPaymentStatus,
   CommitmentReconciliation,
   CreditCard,
   MonthlyCloseSummary,
   SavingsAccount,
   Transaction,
 } from '../types/domain';
-import { compareISO, cycleKeyFromYearMonth, getTodayISO, isSameMonth, toISODate } from '../utils/date';
+import { compareISO, cycleKeyFromYearMonth, getTodayISO, isSameMonth, parseISODate, toISODate } from '../utils/date';
 import { computeSavingsBalanceCents, computeTotalLiquidityCents } from './cashFlowEngine';
+import {
+  findCommitmentPaymentForPeriod,
+  getCommitmentRoutingLabel,
+  getMatchedCommitmentTransactions,
+  getScheduledInstallmentNumber,
+  isCommitmentActiveInMonth,
+  isCreditCardCommitment,
+  periodMonthFromYearMonth,
+  resolveCardCycleKeyForDate,
+  resolveCommitmentDueDate,
+  resolveCommitmentExpectedAmountCents,
+} from './commitmentProjection';
 import { computeTotalCardDebtCents } from './creditCardEngine';
 
 /**
- * Concilia los compromisos (cuotas, préstamos, suscripciones, servicios) de un mes
- * contra las transacciones registradas vía commitment_id.
+ * Concilia y proyecta los compromisos (cuotas, préstamos, suscripciones, servicios) de un mes
+ * usando start_date, end_date, plazos, is_indefinite, monthly_overrides, commitment_payments
+ * y transacciones registradas vía commitment_id.
  */
 export function reconcileCommitmentsForMonth(
   year: number,
   month: number,
   commitments: Commitment[],
-  transactions: Transaction[]
+  transactions: Transaction[],
+  commitmentPayments: CommitmentPayment[] = [],
+  cards: CreditCard[] = []
 ): CommitmentReconciliation[] {
-  const cycleKey = cycleKeyFromYearMonth(year, month);
+  const monthKey = cycleKeyFromYearMonth(year, month);
+  const periodMonth = periodMonthFromYearMonth(year, month);
   const today = getTodayISO();
+  const cardMap = new Map(cards.map((c) => [c.id, c]));
 
-  return commitments
-    .filter((c) => c.status !== 'cancelado')
-    .map((commitment) => {
-      const override = commitment.monthlyOverrides?.[cycleKey];
-      const expectedAmountCents = override?.amountCents ?? commitment.estimatedAmountCents;
-      const dueDate =
-        override?.dueDate ||
-        (commitment.billingDay
-          ? toISODate(year, month, commitment.billingDay)
-          : commitment.nextDueDate || toISODate(year, month, 1));
+  const results: CommitmentReconciliation[] = [];
 
-      if (override?.skipped) {
-        return {
-          commitment,
-          expectedAmountCents: 0,
-          paidAmountCents: 0,
-          differenceCents: 0,
-          dueDate,
-          status: 'omitido' as const,
-          matchedTransactions: [],
-        };
-      }
+  for (const commitment of commitments) {
+    const override = commitment.monthlyOverrides?.[monthKey];
+    const paymentRecord = findCommitmentPaymentForPeriod(commitment.id, periodMonth, commitmentPayments);
+    const dueDate = resolveCommitmentDueDate(commitment, year, month);
+    const dueDay = parseISODate(dueDate).day;
+    const isCard = isCreditCardCommitment(commitment);
+    const card = commitment.creditCardId ? cardMap.get(commitment.creditCardId) : undefined;
+    const cardCycleKey = isCard
+      ? paymentRecord?.cycleKey || (card ? resolveCardCycleKeyForDate(card, dueDate) : monthKey)
+      : null;
 
-      const matched = transactions.filter((tx) => {
-        if (tx.commitmentId !== commitment.id) return false;
-        if (tx.status === 'cancelado' || tx.status === 'borrador') return false;
-        const txDate = tx.realDate || tx.date;
-        return isSameMonth(txDate, year, month) || tx.creditCardCycleKey === cycleKey;
-      });
+    const matched = getMatchedCommitmentTransactions(
+      commitment.id,
+      year,
+      month,
+      transactions,
+      cardCycleKey
+    );
 
-      const paidAmountCents = matched
-        .filter((tx) => tx.status === 'realizado')
-        .reduce((sum, tx) => sum + tx.amountCents, 0);
+    const activeInMonth = isCommitmentActiveInMonth(
+      commitment,
+      year,
+      month,
+      paymentRecord,
+      matched
+    );
+    if (!activeInMonth) continue;
 
-      let status: CommitmentReconciliation['status'] = 'pendiente';
-      if (paidAmountCents >= expectedAmountCents && expectedAmountCents > 0) {
-        status = 'conciliado';
-      } else if (paidAmountCents > 0) {
-        status = 'parcial';
-      } else if (compareISO(dueDate, today) < 0) {
-        status = 'vencido';
-      }
+    const routingLabel = getCommitmentRoutingLabel(commitment, dueDay);
+    const isCompleted =
+      !commitment.isIndefinite &&
+      commitment.totalInstallments != null &&
+      commitment.totalInstallments > 0 &&
+      commitment.paidInstallments >= commitment.totalInstallments;
 
-      return {
+    const scheduledInst = getScheduledInstallmentNumber(commitment, year, month);
+    let installmentLabel: string | null = null;
+    if (commitment.isIndefinite) {
+      installmentLabel = 'Indefinido';
+    } else if (commitment.totalInstallments != null && commitment.totalInstallments > 0) {
+      const displayNum =
+        paymentRecord?.status === 'realizado'
+          ? Math.min(commitment.paidInstallments, commitment.totalInstallments)
+          : scheduledInst != null
+            ? Math.min(scheduledInst, commitment.totalInstallments)
+            : commitment.paidInstallments;
+      installmentLabel = isCompleted
+        ? `Completado (${commitment.totalInstallments}/${commitment.totalInstallments})`
+        : `Cuota ${displayNum}/${commitment.totalInstallments}`;
+    }
+
+    const expectedAmountCents = resolveCommitmentExpectedAmountCents(
+      commitment,
+      year,
+      month,
+      paymentRecord
+    );
+
+    const txPaidCents = matched
+      .filter((tx) => tx.status === 'realizado')
+      .reduce((sum, tx) => sum + tx.amountCents, 0);
+
+    const isExplicitlyOmitted = Boolean(override?.skipped) || paymentRecord?.status === 'omitido';
+    if (isExplicitlyOmitted) {
+      results.push({
         commitment,
-        expectedAmountCents,
-        paidAmountCents,
-        differenceCents: paidAmountCents - expectedAmountCents,
+        periodMonth,
+        expectedAmountCents: 0,
+        paidAmountCents: 0,
+        differenceCents: 0,
         dueDate,
-        status,
+        status: 'omitido',
+        paymentStatus: 'omitido',
+        paymentRecord,
+        isCreditCard: isCard,
+        cardCycleKey,
+        routingLabel,
+        installmentLabel,
+        isCompleted,
+        isActiveInMonth: activeInMonth,
         matchedTransactions: matched,
-      };
-    })
-    .sort((a, b) => compareISO(a.dueDate, b.dueDate));
+      });
+      continue;
+    }
+
+    const paidAmountCents =
+      paymentRecord?.status === 'realizado'
+        ? Math.max(txPaidCents, paymentRecord.amountCents ?? expectedAmountCents)
+        : txPaidCents;
+
+    let status: CommitmentReconciliation['status'] = 'pendiente';
+    let paymentStatus: CommitmentPaymentStatus = paymentRecord?.status ?? 'pendiente';
+
+    if (
+      paymentRecord?.status === 'realizado' ||
+      (paidAmountCents >= expectedAmountCents && expectedAmountCents > 0)
+    ) {
+      status = 'conciliado';
+      paymentStatus = 'realizado';
+    } else if (paidAmountCents > 0) {
+      status = 'parcial';
+    } else if (compareISO(dueDate, today) < 0) {
+      status = 'vencido';
+    }
+
+    results.push({
+      commitment,
+      periodMonth,
+      expectedAmountCents,
+      paidAmountCents,
+      differenceCents: paidAmountCents - expectedAmountCents,
+      dueDate,
+      status,
+      paymentStatus,
+      paymentRecord,
+      isCreditCard: isCard,
+      cardCycleKey,
+      routingLabel,
+      installmentLabel,
+      isCompleted,
+      isActiveInMonth: activeInMonth,
+      matchedTransactions: matched,
+    });
+  }
+
+  return results.sort((a, b) => compareISO(a.dueDate, b.dueDate));
 }
 
 export interface BudgetExecutionRow {

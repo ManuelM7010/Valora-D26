@@ -38,9 +38,19 @@ export const CashFlowView: React.FC = () => {
         selectedMonth,
         data.accounts,
         data.transactions,
-        data.settings?.liquidityStartDate
+        data.settings?.liquidityStartDate,
+        data.commitments,
+        data.commitmentPayments
       ),
-    [selectedYear, selectedMonth, data.accounts, data.transactions, data.settings?.liquidityStartDate]
+    [
+      selectedYear,
+      selectedMonth,
+      data.accounts,
+      data.transactions,
+      data.settings?.liquidityStartDate,
+      data.commitments,
+      data.commitmentPayments,
+    ]
   );
 
   const chartData = useMemo(
@@ -54,7 +64,12 @@ export const CashFlowView: React.FC = () => {
   );
 
   const visiblePoints = useMemo(
-    () => (onlyActivityDays ? flow.points.filter((p) => p.transactions.length > 0) : flow.points),
+    () =>
+      onlyActivityDays
+        ? flow.points.filter(
+            (p) => p.transactions.length > 0 || (p.plannedCommitments?.length ?? 0) > 0
+          )
+        : flow.points,
     [flow.points, onlyActivityDays]
   );
 
@@ -261,7 +276,8 @@ export const CashFlowView: React.FC = () => {
               {visiblePoints.map((pt) => {
                 const isExpanded = expandedDate === pt.date;
                 const plannedNet = pt.plannedIncomeCents - pt.plannedExpenseCents;
-                const hasTx = pt.transactions.length > 0;
+                const plannedCommitments = pt.plannedCommitments ?? [];
+                const hasTx = pt.transactions.length > 0 || plannedCommitments.length > 0;
                 return (
                   <React.Fragment key={pt.date}>
                     <tr
@@ -330,11 +346,21 @@ export const CashFlowView: React.FC = () => {
                           <div className="space-y-1.5">
                             {pt.transactions.map((tx) => {
                               const delta = getLiquidityDeltaCents(tx);
+                              const isRealized = tx.status === 'realizado';
                               return (
                                 <div key={tx.id} className="flex items-center justify-between gap-4 text-xs py-1">
                                   <div className="min-w-0 truncate">
                                     <span className="font-medium text-zinc-900 dark:text-zinc-100">
                                       {tx.concept}
+                                    </span>
+                                    <span
+                                      className={
+                                        isRealized
+                                          ? 'text-teal-700 dark:text-teal-400'
+                                          : 'text-amber-600 dark:text-amber-400'
+                                      }
+                                    >
+                                      {' '}· {isRealized ? 'Realizado' : 'Planificado'}
                                     </span>
                                     <span className="text-zinc-500 dark:text-zinc-400">
                                       {' '}· {TRANSACTION_TYPE_LABELS[tx.type]} · {TRANSACTION_STATUS_LABELS[tx.status]}
@@ -354,6 +380,32 @@ export const CashFlowView: React.FC = () => {
                                 </div>
                               );
                             })}
+                            {plannedCommitments.map((item) => (
+                              <div
+                                key={`${item.commitmentId}-${item.periodMonth}`}
+                                className="flex items-center justify-between gap-4 text-xs py-1"
+                              >
+                                <div className="min-w-0 truncate">
+                                  <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                                    {item.title}
+                                  </span>
+                                  <span className="text-amber-600 dark:text-amber-400">
+                                    {' '}· Planificado
+                                  </span>
+                                  <span className="text-zinc-500 dark:text-zinc-400">
+                                    {' '}· {item.routingLabel}
+                                    {item.installmentNumber && item.totalInstallments
+                                      ? ` · Cuota ${item.installmentNumber}/${item.totalInstallments}`
+                                      : ''}
+                                  </span>
+                                </div>
+                                <MoneyText
+                                  cents={-item.amountCents}
+                                  showSign
+                                  className="text-zinc-500 dark:text-zinc-400"
+                                />
+                              </div>
+                            ))}
                           </div>
                         </td>
                       </tr>
