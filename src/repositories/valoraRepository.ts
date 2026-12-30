@@ -440,6 +440,20 @@ export const itemBudgetsRepo = {
 
 /* ---------------- Commitments ---------------- */
 export const commitmentsRepo = {
+  async listAll(userId: string): Promise<Commitment[]> {
+    try {
+      const { data, error } = await requireSupabaseClient()
+        .from('commitments')
+        .select('*')
+        .eq('user_id', userId);
+      if (error) throw error;
+      return ((data ?? []) as DbCommitmentRow[])
+        .map(mapCommitmentFromDb)
+        .sort((a, b) => a.title.localeCompare(b.title));
+    } catch (err) {
+      throw normalizeSupabaseError(err, 'consultar los compromisos', 'commitments');
+    }
+  },
   async create(userId: string, input: CommitmentInput): Promise<Commitment> {
     try {
       const { data, error } = await requireSupabaseClient()
@@ -480,6 +494,20 @@ export const commitmentsRepo = {
 
 /* ---------------- Transactions ---------------- */
 export const transactionsRepo = {
+  async listAll(userId: string): Promise<Transaction[]> {
+    try {
+      const { data, error } = await requireSupabaseClient()
+        .from('transactions')
+        .select('*')
+        .eq('user_id', userId);
+      if (error) throw error;
+      return ((data ?? []) as DbTransactionRow[])
+        .map(mapTransactionFromDb)
+        .sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : b.createdAt > a.createdAt ? 1 : -1));
+    } catch (err) {
+      throw normalizeSupabaseError(err, 'consultar los movimientos', 'transactions');
+    }
+  },
   async create(userId: string, input: TransactionInput): Promise<Transaction> {
     try {
       const { data, error } = await requireSupabaseClient()
@@ -617,6 +645,28 @@ export const settingsRepo = {
 
 /* ---------------- Commitment Payments ---------------- */
 export const commitmentPaymentsRepo = {
+  async listAll(userId: string): Promise<CommitmentPayment[]> {
+    try {
+      const { data, error } = await requireSupabaseClient()
+        .from('commitment_payments')
+        .select('*')
+        .eq('user_id', userId);
+      if (error) throw error;
+      return ((data ?? []) as DbCommitmentPaymentRow[])
+        .map(mapCommitmentPaymentFromDb)
+        .sort((a, b) =>
+          b.periodMonth > a.periodMonth
+            ? 1
+            : b.periodMonth < a.periodMonth
+              ? -1
+              : b.createdAt > a.createdAt
+                ? 1
+                : -1
+        );
+    } catch (err) {
+      throw normalizeSupabaseError(err, 'consultar los pagos de compromisos', 'commitment_payments');
+    }
+  },
   async listByPeriodMonth(userId: string, periodMonth: string): Promise<CommitmentPayment[]> {
     try {
       const normalized = `${periodMonth.slice(0, 7)}-01`;

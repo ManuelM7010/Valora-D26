@@ -10,12 +10,14 @@ import {
   itemBudgetsRepo,
   monthlyClosesRepo,
   payCommitmentPeriodRpc,
+  projectMonthCashflowRpc,
   savingsRepo,
   settingsRepo,
   transactionsRepo,
   type PayCommitmentPeriodParams,
   type TableLoadWarning,
 } from '../repositories/valoraRepository';
+import { computeRpcOpeningCentsForMonth, periodMonthFromYearMonth } from '../engine';
 import type {
   AccountInput,
   AppSettingsInput,
@@ -598,14 +600,52 @@ export const ValoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const payCommitmentPeriod = useCallback(
     async (params: PayCommitmentPeriodParams) => {
       try {
+        const userId = requireUserId();
         await payCommitmentPeriodRpc(params);
-        await refresh();
+
+        // Refresco estricto en orden: commitment_payments -> commitments -> transactions -> caché/RPC del mes
+        const nextCommitmentPayments = await commitmentPaymentsRepo.listAll(userId);
+        const nextCommitments = await commitmentsRepo.listAll(userId);
+        const nextTransactions = await transactionsRepo.listAll(userId);
+
+        setData((prev) => ({
+          ...prev,
+          commitmentPayments: nextCommitmentPayments,
+          commitments: nextCommitments,
+          transactions: nextTransactions,
+        }));
+
+        const targetYear = Number(params.periodMonth.slice(0, 4)) || selectedYear;
+        const targetMonth = Number(params.periodMonth.slice(5, 7)) || selectedMonth;
+        const targetMonthStart = periodMonthFromYearMonth(targetYear, targetMonth);
+        const openingCents = computeRpcOpeningCentsForMonth(
+          targetYear,
+          targetMonth,
+          data.accounts,
+          nextTransactions,
+          data.settings?.liquidityStartDate
+        );
+
+        try {
+          await projectMonthCashflowRpc(userId, targetMonthStart, openingCents);
+        } catch {
+          // El motor local recalcula el mes inmediatamente si la RPC no está disponible o falla
+        }
+
         notify('Pago del compromiso registrado y conciliado.');
       } catch (err) {
         handleMutationError(err);
       }
     },
-    [refresh, notify, handleMutationError]
+    [
+      requireUserId,
+      selectedYear,
+      selectedMonth,
+      data.accounts,
+      data.settings?.liquidityStartDate,
+      notify,
+      handleMutationError,
+    ]
   );
 
   const updateCommitmentPaymentStatus = useCallback(

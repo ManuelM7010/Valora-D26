@@ -24,11 +24,13 @@ export {
 export type { BudgetExecutionRow } from './reconciliationEngine';
 
 export {
+  buildMonthlyLedgerEntries,
   buildProjectedCommitmentsForMonth,
   COMMITMENT_PROJECTION_START_DATE,
   getCommitmentRoutingLabel,
   isCommitmentActiveInMonth,
   isCreditCardCommitment,
+  mapCommitmentKindToTxType,
   periodMonthFromYearMonth,
 } from './commitmentProjection';
-export type { RecurringRuleGuard } from './commitmentProjection';
+export type { MonthlyLedgerEntry, RecurringRuleGuard } from './commitmentProjection';
