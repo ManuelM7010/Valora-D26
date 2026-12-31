@@ -1,5 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, CreditCard as CardIcon, ChevronDown, Edit3, Plus, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  CreditCard as CardIcon,
+  Check,
+  ChevronDown,
+  Edit3,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import { useValora } from '../../context/ValoraContext';
 import { computeCreditCardStatement } from '../../engine';
 import type { CreditCard, CreditCardInput } from '../../types/domain';
@@ -12,65 +20,187 @@ const INPUT_CLASS =
   'w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-sm text-zinc-900 dark:text-zinc-100';
 const LABEL_CLASS = 'block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5';
 
-type BankTheme = {
-  id: 'bac' | 'cuscatlan' | 'promerica' | 'neutral';
+const AUTO_CARD_COLOR = '#1E293B';
+
+type CardColorPreset = {
+  id: string;
+  label: string;
+  hex: string;
+  gradientClass: string;
+  accentDotClass: string;
+  glintClass: string;
+  isLight?: boolean;
+};
+
+const CARD_COLOR_PRESETS: CardColorPreset[] = [
+  {
+    id: 'azul',
+    label: 'Azul',
+    hex: '#154A9E',
+    gradientClass: 'bg-gradient-to-br from-[#0B2D6B] via-[#154A9E] to-[#071836]',
+    accentDotClass: 'bg-sky-300/80',
+    glintClass: 'from-sky-200/20 via-white/5 to-transparent',
+  },
+  {
+    id: 'dorado',
+    label: 'Dorado',
+    hex: '#B8860B',
+    gradientClass: 'bg-gradient-to-br from-[#8A6110] via-[#D4A438] to-[#593B07]',
+    accentDotClass: 'bg-amber-100/90',
+    glintClass: 'from-amber-100/30 via-white/10 to-transparent',
+  },
+  {
+    id: 'negra',
+    label: 'Negra',
+    hex: '#111827',
+    gradientClass: 'bg-gradient-to-br from-[#2E2E33] via-[#0F0F12] to-[#000000]',
+    accentDotClass: 'bg-zinc-300/80',
+    glintClass: 'from-white/16 via-white/4 to-transparent',
+  },
+  {
+    id: 'blanca',
+    label: 'Blanca',
+    hex: '#F4F4F5',
+    gradientClass: 'bg-gradient-to-br from-[#FFFFFF] via-[#F4F4F5] to-[#DFDFE4]',
+    accentDotClass: 'bg-zinc-700/70',
+    glintClass: 'from-white/80 via-white/25 to-zinc-300/20',
+    isLight: true,
+  },
+  {
+    id: 'gris',
+    label: 'Gris',
+    hex: '#52525B',
+    gradientClass: 'bg-gradient-to-br from-[#7A7A85] via-[#52525B] to-[#27272A]',
+    accentDotClass: 'bg-zinc-200/80',
+    glintClass: 'from-white/20 via-white/6 to-transparent',
+  },
+  {
+    id: 'roja',
+    label: 'Roja',
+    hex: '#B91C2C',
+    gradientClass: 'bg-gradient-to-br from-[#8F1120] via-[#C81E32] to-[#3B0A14]',
+    accentDotClass: 'bg-rose-200/85',
+    glintClass: 'from-rose-100/20 via-white/5 to-transparent',
+  },
+  {
+    id: 'esmeralda',
+    label: 'Esmeralda',
+    hex: '#047857',
+    gradientClass: 'bg-gradient-to-br from-[#065F46] via-[#059669] to-[#022C22]',
+    accentDotClass: 'bg-emerald-200/85',
+    glintClass: 'from-emerald-100/22 via-white/5 to-transparent',
+  },
+  {
+    id: 'violeta',
+    label: 'Violeta',
+    hex: '#6D28D9',
+    gradientClass: 'bg-gradient-to-br from-[#4C1D95] via-[#7C3AED] to-[#2E1065]',
+    accentDotClass: 'bg-violet-200/85',
+    glintClass: 'from-violet-100/22 via-white/5 to-transparent',
+  },
+  {
+    id: 'turquesa',
+    label: 'Turquesa',
+    hex: '#0F766E',
+    gradientClass: 'bg-gradient-to-br from-[#115E59] via-[#0D9488] to-[#042F2E]',
+    accentDotClass: 'bg-teal-200/85',
+    glintClass: 'from-teal-100/22 via-white/5 to-transparent',
+  },
+  {
+    id: 'cobre',
+    label: 'Cobre',
+    hex: '#9A3412',
+    gradientClass: 'bg-gradient-to-br from-[#7C2D12] via-[#C2410C] to-[#431407]',
+    accentDotClass: 'bg-orange-200/85',
+    glintClass: 'from-orange-100/24 via-white/5 to-transparent',
+  },
+];
+
+const CARD_NETWORK_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'Visa', label: 'Visa' },
+  { value: 'Mastercard', label: 'Mastercard' },
+  { value: 'American Express', label: 'Amex' },
+  { value: 'Otra', label: 'Otra' },
+];
+
+function normalizeNetworkValue(raw: string | null | undefined): string {
+  const clean = (raw ?? '').trim().toLowerCase();
+  if (clean.includes('visa')) return 'Visa';
+  if (clean.includes('master')) return 'Mastercard';
+  if (clean.includes('amex') || clean.includes('american')) return 'American Express';
+  return clean ? 'Otra' : 'Visa';
+}
+
+type CardVisualTheme = {
   issuerLabel: string;
   gradientClass: string;
   accentDotClass: string;
   glintClass: string;
+  isLight: boolean;
 };
 
-function resolveBankTheme(card: CreditCard): BankTheme {
+function findColorPreset(color: string | null | undefined): CardColorPreset | null {
+  if (!color) return null;
+  const upper = color.trim().toUpperCase();
+  return CARD_COLOR_PRESETS.find((p) => p.hex.toUpperCase() === upper) ?? null;
+}
+
+function resolveCardTheme(card: { name: string; bank: string | null; color?: string | null }): CardVisualTheme {
   const haystack = `${card.bank ?? ''} ${card.name ?? ''}`
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
 
+  let defaultIssuer = card.bank?.trim() || 'Crédito';
+  let bankPreset = CARD_COLOR_PRESETS[2]; // Negra/grafito neutro fallback
   if (haystack.includes('bac') || haystack.includes('credomatic')) {
+    defaultIssuer = card.bank?.trim() || 'BAC';
+    bankPreset = CARD_COLOR_PRESETS.find((p) => p.id === 'roja')!;
+  } else if (haystack.includes('cuscatlan')) {
+    defaultIssuer = card.bank?.trim() || 'Cuscatlán';
+    bankPreset = CARD_COLOR_PRESETS.find((p) => p.id === 'azul')!;
+  } else if (haystack.includes('promerica') || /\bpm\b/.test(haystack)) {
+    defaultIssuer = card.bank?.trim() || 'Promerica';
+    bankPreset = CARD_COLOR_PRESETS.find((p) => p.id === 'esmeralda')!;
+  }
+
+  const normalizedColor = (card.color ?? '').trim().toUpperCase();
+  const explicitPreset =
+    normalizedColor && normalizedColor !== AUTO_CARD_COLOR ? findColorPreset(normalizedColor) : null;
+
+  if (explicitPreset) {
     return {
-      id: 'bac',
-      issuerLabel: card.bank?.trim() || 'BAC',
-      gradientClass: 'bg-gradient-to-br from-[#8F1120] via-[#B91C2C] to-[#3B0A14]',
-      accentDotClass: 'bg-rose-300/70',
-      glintClass: 'from-white/18 via-white/5 to-transparent',
+      issuerLabel: defaultIssuer,
+      gradientClass: explicitPreset.gradientClass,
+      accentDotClass: explicitPreset.accentDotClass,
+      glintClass: explicitPreset.glintClass,
+      isLight: Boolean(explicitPreset.isLight),
     };
   }
-  if (haystack.includes('cuscatlan')) {
+
+  if (normalizedColor && normalizedColor !== AUTO_CARD_COLOR) {
     return {
-      id: 'cuscatlan',
-      issuerLabel: card.bank?.trim() || 'Cuscatlán',
-      gradientClass: 'bg-gradient-to-br from-[#0B2D6B] via-[#154A9E] to-[#071836]',
-      accentDotClass: 'bg-sky-300/75',
-      glintClass: 'from-sky-200/20 via-white/5 to-transparent',
+      issuerLabel: defaultIssuer,
+      gradientClass: 'bg-gradient-to-br from-zinc-700 via-zinc-800 to-zinc-950',
+      accentDotClass: 'bg-zinc-300/70',
+      glintClass: 'from-white/15 via-white/5 to-transparent',
+      isLight: false,
     };
   }
-  if (haystack.includes('promerica') || /\bpm\b/.test(haystack)) {
-    return {
-      id: 'promerica',
-      issuerLabel: card.bank?.trim() || 'Promerica',
-      gradientClass: 'bg-gradient-to-br from-[#065F46] via-[#047857] to-[#022C22]',
-      accentDotClass: 'bg-emerald-300/75',
-      glintClass: 'from-emerald-200/20 via-white/5 to-transparent',
-    };
-  }
+
   return {
-    id: 'neutral',
-    issuerLabel: card.bank?.trim() || 'Crédito',
-    gradientClass: 'bg-gradient-to-br from-zinc-700 via-zinc-800 to-zinc-950',
-    accentDotClass: 'bg-zinc-300/60',
-    glintClass: 'from-white/15 via-white/5 to-transparent',
+    issuerLabel: defaultIssuer,
+    gradientClass: bankPreset.gradientClass,
+    accentDotClass: bankPreset.accentDotClass,
+    glintClass: bankPreset.glintClass,
+    isLight: Boolean(bankPreset.isLight),
   };
 }
 
 const CardChipSvg: React.FC<{ className?: string }> = ({ className = 'w-7 h-5' }) => {
   const gradientId = React.useId();
   return (
-    <svg
-      viewBox="0 0 36 26"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
+    <svg viewBox="0 0 36 26" fill="none" aria-hidden="true" className={className}>
       <rect
         x="0.75"
         y="0.75"
@@ -78,48 +208,50 @@ const CardChipSvg: React.FC<{ className?: string }> = ({ className = 'w-7 h-5' }
         height="24.5"
         rx="4.5"
         fill={`url(#${gradientId})`}
-        stroke="rgba(255,255,255,0.45)"
+        stroke="rgba(160,128,58,0.55)"
         strokeWidth="1"
       />
       <path
         d="M0.75 9.5H12.5M0.75 16.5H12.5M23.5 9.5H35.25M23.5 16.5H35.25M12.5 0.75V25.25M23.5 0.75V25.25M12.5 13H23.5"
-        stroke="rgba(82,58,18,0.48)"
+        stroke="rgba(82,58,18,0.5)"
         strokeWidth="1"
       />
       <defs>
         <linearGradient id={gradientId} x1="0" y1="0" x2="36" y2="26" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#F5E2B0" />
+          <stop offset="0%" stopColor="#F7E7B8" />
           <stop offset="50%" stopColor="#D7B56D" />
-          <stop offset="100%" stopColor="#B89042" />
+          <stop offset="100%" stopColor="#B68B3C" />
         </linearGradient>
       </defs>
     </svg>
   );
 };
 
-const NetworkBadge: React.FC<{ network: string | null; compact?: boolean }> = ({
-  network,
-  compact = false,
-}) => {
+const NetworkBadge: React.FC<{
+  network: string | null;
+  compact?: boolean;
+  isLight?: boolean;
+  showWordmark?: boolean;
+}> = ({ network, compact = false, isLight = false, showWordmark = false }) => {
   const normalized = (network ?? '').trim().toLowerCase();
 
   if (normalized.includes('visa')) {
     return (
       <svg
-        viewBox="0 0 46 16"
+        viewBox="0 0 58 18"
         aria-label="Visa"
-        className={compact ? 'h-3.5 w-auto text-white/95' : 'h-4 w-auto text-white/95'}
+        className={compact ? 'h-3.5 w-auto' : 'h-4.5 w-auto'}
       >
         <text
-          x="46"
-          y="13"
+          x="56"
+          y="15"
           textAnchor="end"
-          fill="currentColor"
-          fontFamily="ui-sans-serif, system-ui, sans-serif"
-          fontSize="14"
-          fontWeight="800"
+          fill={isLight ? '#1434CB' : '#FFFFFF'}
+          fontFamily="ui-sans-serif, system-ui, -apple-system, sans-serif"
+          fontSize="16"
+          fontWeight="900"
           fontStyle="italic"
-          letterSpacing="-0.5"
+          letterSpacing="-0.6"
         >
           VISA
         </text>
@@ -128,37 +260,99 @@ const NetworkBadge: React.FC<{ network: string | null; compact?: boolean }> = ({
   }
 
   if (normalized.includes('master')) {
+    const clipId = isLight ? 'mc-light' : 'mc-dark';
     return (
-      <svg
-        viewBox="0 0 34 20"
-        aria-label="Mastercard"
-        className={compact ? 'h-4 w-auto' : 'h-5 w-auto'}
-      >
-        <circle cx="12.5" cy="10" r="7.5" fill="#EB001B" fillOpacity="0.92" />
-        <circle cx="21.5" cy="10" r="7.5" fill="#F79E1B" fillOpacity="0.9" />
-      </svg>
+      <span className="inline-flex flex-col items-center leading-none">
+        <svg
+          viewBox="0 0 36 22"
+          aria-label="Mastercard"
+          className={compact ? 'h-4 w-auto' : 'h-5 w-auto'}
+        >
+          <circle cx="13" cy="11" r="8" fill="#EB001B" />
+          <circle cx="23" cy="11" r="8" fill="#F79E1B" />
+          <path
+            d="M18 4.76A8 8 0 0 1 18 17.24A8 8 0 0 1 18 4.76Z"
+            fill="#FF5F00"
+            data-clip={clipId}
+          />
+        </svg>
+        {showWordmark && (
+          <span
+            className={`text-[7px] font-semibold tracking-tight ${
+              isLight ? 'text-zinc-700' : 'text-white/85'
+            }`}
+          >
+            mastercard
+          </span>
+        )}
+      </span>
     );
   }
 
   if (normalized.includes('amex') || normalized.includes('american')) {
     return (
-      <span className="inline-flex items-center rounded border border-white/35 bg-white/10 px-1.5 py-0.5 font-mono text-[9px] font-bold tracking-wider text-white">
-        AMEX
-      </span>
+      <svg
+        viewBox="0 0 42 22"
+        aria-label="American Express"
+        className={compact ? 'h-4 w-auto' : 'h-5 w-auto'}
+      >
+        <rect
+          x="0.75"
+          y="0.75"
+          width="40.5"
+          height="20.5"
+          rx="3"
+          fill="#006FCF"
+          stroke={isLight ? 'rgba(0,111,207,0.35)' : 'rgba(255,255,255,0.45)'}
+          strokeWidth="1"
+        />
+        <text
+          x="21"
+          y="10.2"
+          textAnchor="middle"
+          fill="#FFFFFF"
+          fontFamily="ui-sans-serif, system-ui, sans-serif"
+          fontSize="6.4"
+          fontWeight="800"
+          letterSpacing="0.4"
+        >
+          AMERICAN
+        </text>
+        <text
+          x="21"
+          y="17.2"
+          textAnchor="middle"
+          fill="#FFFFFF"
+          fontFamily="ui-sans-serif, system-ui, sans-serif"
+          fontSize="6.4"
+          fontWeight="800"
+          letterSpacing="0.6"
+        >
+          EXPRESS
+        </text>
+      </svg>
     );
   }
 
   return (
-    <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-white/80">
+    <span
+      className={`font-mono text-[10px] font-semibold uppercase tracking-wider ${
+        isLight ? 'text-zinc-600' : 'text-white/80'
+      }`}
+    >
       {network?.trim() || 'TDC'}
     </span>
   );
 };
 
-const IssuerMark: React.FC<{ theme: BankTheme }> = ({ theme }) => (
+const IssuerMark: React.FC<{ theme: CardVisualTheme }> = ({ theme }) => (
   <span className="inline-flex items-center gap-1.5 min-w-0">
     <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${theme.accentDotClass}`} aria-hidden="true" />
-    <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-white/90 truncate">
+    <span
+      className={`text-[10px] font-semibold uppercase tracking-[0.12em] truncate ${
+        theme.isLight ? 'text-zinc-700' : 'text-white/90'
+      }`}
+    >
       {theme.issuerLabel}
     </span>
   </span>
@@ -248,7 +442,7 @@ export const CardsView: React.FC = () => {
       paymentDueDay: '5',
       network: 'Visa',
       last4Digits: '',
-      color: '#1E293B',
+      color: AUTO_CARD_COLOR,
     });
     setModalOpen(true);
   };
@@ -262,9 +456,9 @@ export const CardsView: React.FC = () => {
       initialUsed: centsToInputString(card.initialUsedBalanceCents),
       cutOffDay: String(card.cutOffDay),
       paymentDueDay: String(card.paymentDueDay),
-      network: card.network || 'Visa',
+      network: normalizeNetworkValue(card.network),
       last4Digits: card.last4Digits || '',
-      color: card.color || '#1E293B',
+      color: card.color || AUTO_CARD_COLOR,
     });
     setModalOpen(true);
   };
@@ -281,7 +475,7 @@ export const CardsView: React.FC = () => {
       usualPaymentDay: editing?.usualPaymentDay ?? null,
       network: form.network.trim() || null,
       last4Digits: form.last4Digits.replace(/\D/g, '').slice(0, 4) || null,
-      color: form.color || '#1E293B',
+      color: form.color || AUTO_CARD_COLOR,
       isActive: editing?.isActive ?? true,
     };
     if (editing) await updateCreditCard(editing.id, payload);
@@ -335,7 +529,7 @@ export const CardsView: React.FC = () => {
           <div className="lg:col-span-4 space-y-3.5">
             {statements.map(({ card, statement }) => {
               const selected = activeEntry?.card.id === card.id;
-              const theme = resolveBankTheme(card);
+              const theme = resolveCardTheme(card);
               const alertStatus = getLowAvailableStatus(
                 card.limitCents,
                 statement.availableCreditCents,
@@ -364,7 +558,11 @@ export const CardsView: React.FC = () => {
                   }`}
                 >
                   {/* Virtual Card Face */}
-                  <div className={`relative px-4 pt-3.5 pb-3.5 text-white ${theme.gradientClass}`}>
+                  <div
+                    className={`relative px-4 pt-3.5 pb-3.5 ${theme.gradientClass} ${
+                      theme.isLight ? 'text-zinc-900 border-b border-zinc-200/80' : 'text-white'
+                    }`}
+                  >
                     <div
                       aria-hidden="true"
                       className={`pointer-events-none absolute inset-0 bg-gradient-to-tr ${theme.glintClass}`}
@@ -372,12 +570,16 @@ export const CardsView: React.FC = () => {
                     <div className="relative flex items-center justify-between gap-2">
                       <IssuerMark theme={theme} />
                       <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                        <NetworkBadge network={card.network} compact />
+                        <NetworkBadge network={card.network} compact isLight={theme.isLight} />
                         <button
                           type="button"
                           onClick={() => openEditModal(card)}
                           aria-label="Editar tarjeta"
-                          className="ml-1 p-1 rounded-md text-white/65 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                          className={`ml-1 p-1 rounded-md transition-colors cursor-pointer ${
+                            theme.isLight
+                              ? 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-900/5'
+                              : 'text-white/65 hover:text-white hover:bg-white/10'
+                          }`}
                         >
                           <Edit3 className="w-3 h-3" />
                         </button>
@@ -385,7 +587,11 @@ export const CardsView: React.FC = () => {
                           type="button"
                           onClick={() => handleDelete(card)}
                           aria-label="Eliminar tarjeta"
-                          className="p-1 rounded-md text-white/65 hover:text-rose-200 hover:bg-white/10 transition-colors cursor-pointer"
+                          className={`p-1 rounded-md transition-colors cursor-pointer ${
+                            theme.isLight
+                              ? 'text-zinc-500 hover:text-red-600 hover:bg-red-500/10'
+                              : 'text-white/65 hover:text-rose-200 hover:bg-white/10'
+                          }`}
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -395,10 +601,18 @@ export const CardsView: React.FC = () => {
                     <div className="relative mt-3 flex items-center gap-2.5">
                       <CardChipSvg className="w-7 h-5 shrink-0" />
                       <div className="min-w-0">
-                        <p className="font-display text-sm font-semibold leading-tight text-white truncate">
+                        <p
+                          className={`font-display text-sm font-semibold leading-tight truncate ${
+                            theme.isLight ? 'text-zinc-900' : 'text-white'
+                          }`}
+                        >
                           {card.name}
                         </p>
-                        <p className="font-mono text-[11px] tracking-[0.14em] text-white/80 tabular-nums">
+                        <p
+                          className={`font-mono text-[11px] tracking-[0.14em] tabular-nums ${
+                            theme.isLight ? 'text-zinc-600' : 'text-white/80'
+                          }`}
+                        >
                           •••• {card.last4Digits || '----'}
                         </p>
                       </div>
@@ -406,18 +620,34 @@ export const CardsView: React.FC = () => {
 
                     <div className="relative mt-3 flex items-end justify-between gap-2">
                       <div>
-                        <p className="text-[10px] uppercase tracking-wider text-white/70">Pago del ciclo</p>
-                        <p className="font-display text-lg font-semibold leading-tight text-white tabular-nums">
+                        <p
+                          className={`text-[10px] uppercase tracking-wider ${
+                            theme.isLight ? 'text-zinc-500' : 'text-white/70'
+                          }`}
+                        >
+                          Pago del ciclo
+                        </p>
+                        <p
+                          className={`font-display text-lg font-semibold leading-tight tabular-nums ${
+                            theme.isLight ? 'text-zinc-900' : 'text-white'
+                          }`}
+                        >
                           <MoneyText cents={statement.statementBalanceCents} />
                         </p>
                       </div>
                       <span
                         className={`font-mono text-[11px] font-medium tabular-nums ${
                           alertStatus === 'exhausted'
-                            ? 'text-rose-200'
+                            ? theme.isLight
+                              ? 'text-red-600'
+                              : 'text-rose-200'
                             : alertStatus === 'low'
-                              ? 'text-amber-200'
-                              : 'text-white/85'
+                              ? theme.isLight
+                                ? 'text-amber-700'
+                                : 'text-amber-200'
+                              : theme.isLight
+                                ? 'text-zinc-700'
+                                : 'text-white/85'
                         }`}
                       >
                         {statement.utilizationPercent}% uso
@@ -490,7 +720,7 @@ export const CardsView: React.FC = () => {
             <div className="lg:col-span-8 space-y-6">
               <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6">
                 {(() => {
-                  const headerTheme = resolveBankTheme(activeEntry.card);
+                  const headerTheme = resolveCardTheme(activeEntry.card);
                   const headerAlert = getLowAvailableStatus(
                     activeEntry.card.limitCents,
                     activeEntry.statement.availableCreditCents,
@@ -502,19 +732,34 @@ export const CardsView: React.FC = () => {
                       <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-zinc-200 dark:border-zinc-800">
                         <div className="flex items-center gap-4 min-w-0">
                           <div
-                            className={`relative hidden sm:flex flex-col justify-between w-40 h-24 shrink-0 rounded-xl p-3 text-white overflow-hidden shadow-sm ${headerTheme.gradientClass}`}
+                            className={`relative hidden sm:flex flex-col justify-between w-44 h-[6.5rem] shrink-0 rounded-xl p-3 overflow-hidden shadow-sm ${
+                              headerTheme.gradientClass
+                            } ${
+                              headerTheme.isLight
+                                ? 'text-zinc-900 border border-zinc-200'
+                                : 'text-white'
+                            }`}
                           >
                             <div
                               aria-hidden="true"
                               className={`pointer-events-none absolute inset-0 bg-gradient-to-tr ${headerTheme.glintClass}`}
                             />
-                            <div className="relative flex items-center justify-between gap-1">
+                            <div className="relative flex items-center justify-between gap-1.5">
                               <IssuerMark theme={headerTheme} />
-                              <NetworkBadge network={activeEntry.card.network} compact />
+                              <NetworkBadge
+                                network={activeEntry.card.network}
+                                compact
+                                isLight={headerTheme.isLight}
+                                showWordmark
+                              />
                             </div>
                             <div className="relative flex items-center justify-between gap-2">
                               <CardChipSvg className="w-6 h-4 shrink-0" />
-                              <span className="font-mono text-[11px] tracking-[0.12em] text-white/90 tabular-nums">
+                              <span
+                                className={`font-mono text-[11px] tracking-[0.12em] tabular-nums ${
+                                  headerTheme.isLight ? 'text-zinc-700' : 'text-white/90'
+                                }`}
+                              >
                                 •••• {activeEntry.card.last4Digits || '----'}
                               </span>
                             </div>
@@ -857,6 +1102,77 @@ export const CardsView: React.FC = () => {
         subtitle="Define el límite, día de corte y día límite de pago."
       >
         <form onSubmit={handleSaveCard} className="space-y-4">
+          {/* Live Virtual Card Preview */}
+          {(() => {
+            const previewTheme = resolveCardTheme({
+              name: form.name,
+              bank: form.bank || null,
+              color: form.color,
+            });
+            return (
+              <div
+                className={`relative rounded-2xl p-4 sm:p-5 overflow-hidden shadow-sm transition-all ${
+                  previewTheme.gradientClass
+                } ${
+                  previewTheme.isLight ? 'text-zinc-900 border border-zinc-200' : 'text-white'
+                }`}
+              >
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-0 bg-gradient-to-tr ${previewTheme.glintClass}`}
+                />
+                <div className="relative flex items-center justify-between gap-3">
+                  <IssuerMark theme={previewTheme} />
+                  <NetworkBadge network={form.network} isLight={previewTheme.isLight} showWordmark />
+                </div>
+                <div className="relative mt-5 flex items-center gap-3">
+                  <CardChipSvg className="w-8 h-6 shrink-0" />
+                  <p
+                    className={`font-mono text-sm tracking-[0.18em] tabular-nums ${
+                      previewTheme.isLight ? 'text-zinc-700' : 'text-white/90'
+                    }`}
+                  >
+                    •••• •••• •••• {form.last4Digits || '4242'}
+                  </p>
+                </div>
+                <div className="relative mt-4 flex items-end justify-between gap-3">
+                  <div className="min-w-0">
+                    <p
+                      className={`text-[10px] uppercase tracking-wider ${
+                        previewTheme.isLight ? 'text-zinc-500' : 'text-white/65'
+                      }`}
+                    >
+                      Tarjeta
+                    </p>
+                    <p
+                      className={`font-display text-sm font-semibold truncate ${
+                        previewTheme.isLight ? 'text-zinc-900' : 'text-white'
+                      }`}
+                    >
+                      {form.name.trim() || 'Nombre de tu tarjeta'}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p
+                      className={`text-[10px] uppercase tracking-wider ${
+                        previewTheme.isLight ? 'text-zinc-500' : 'text-white/65'
+                      }`}
+                    >
+                      Corte / Pago
+                    </p>
+                    <p
+                      className={`font-mono text-xs tabular-nums ${
+                        previewTheme.isLight ? 'text-zinc-700' : 'text-white/85'
+                      }`}
+                    >
+                      {form.cutOffDay || '15'} / {form.paymentDueDay || '5'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className={LABEL_CLASS}>Nombre de la tarjeta</label>
@@ -873,9 +1189,112 @@ export const CardsView: React.FC = () => {
               <input
                 value={form.bank}
                 onChange={(e) => setForm({ ...form, bank: e.target.value })}
-                placeholder="Opcional"
+                placeholder="BAC, Cuscatlán, Promerica..."
                 className={INPUT_CLASS}
               />
+            </div>
+          </div>
+
+          {/* Network / Logo Picker */}
+          <div>
+            <label className={LABEL_CLASS}>Franquicia / logo</label>
+            <div className="grid grid-cols-4 gap-2">
+              {CARD_NETWORK_OPTIONS.map((opt) => {
+                const active = form.network === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setForm({ ...form, network: opt.value })}
+                    className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 px-2 transition-all cursor-pointer ${
+                      active
+                        ? 'border-teal-600 dark:border-teal-400 bg-teal-50/70 dark:bg-teal-950/30 ring-2 ring-teal-500/15'
+                        : 'border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-600'
+                    }`}
+                  >
+                    <div
+                      className={`h-6 flex items-center justify-center ${
+                        opt.value === 'Visa'
+                          ? 'px-1.5 rounded bg-zinc-900 dark:bg-transparent'
+                          : ''
+                      }`}
+                    >
+                      {opt.value === 'Otra' ? (
+                        <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
+                          TDC
+                        </span>
+                      ) : (
+                        <NetworkBadge network={opt.value} compact />
+                      )}
+                    </div>
+                    <span
+                      className={`text-[10px] font-medium ${
+                        active
+                          ? 'text-teal-800 dark:text-teal-300'
+                          : 'text-zinc-600 dark:text-zinc-400'
+                      }`}
+                    >
+                      {opt.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Gradient Color Palette */}
+          <div>
+            <label className={LABEL_CLASS}>Color y degradado de la tarjeta</label>
+            <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+              <button
+                type="button"
+                onClick={() => setForm({ ...form, color: AUTO_CARD_COLOR })}
+                className={`group flex flex-col items-center gap-1 rounded-xl border p-1.5 transition-all cursor-pointer ${
+                  form.color.toUpperCase() === AUTO_CARD_COLOR
+                    ? 'border-teal-600 dark:border-teal-400 ring-2 ring-teal-500/15'
+                    : 'border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600'
+                }`}
+              >
+                <span className="relative w-full h-7 rounded-lg bg-gradient-to-br from-[#8F1120] via-[#154A9E] to-[#065F46] flex items-center justify-center">
+                  {form.color.toUpperCase() === AUTO_CARD_COLOR && (
+                    <Check className="w-3.5 h-3.5 text-white drop-shadow" />
+                  )}
+                </span>
+                <span className="text-[10px] font-medium text-zinc-700 dark:text-zinc-300">Auto</span>
+              </button>
+
+              {CARD_COLOR_PRESETS.map((preset) => {
+                const active = form.color.toUpperCase() === preset.hex.toUpperCase();
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setForm({ ...form, color: preset.hex })}
+                    className={`group flex flex-col items-center gap-1 rounded-xl border p-1.5 transition-all cursor-pointer ${
+                      active
+                        ? 'border-teal-600 dark:border-teal-400 ring-2 ring-teal-500/15'
+                        : 'border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600'
+                    }`}
+                  >
+                    <span
+                      className={`relative w-full h-7 rounded-lg flex items-center justify-center ${
+                        preset.gradientClass
+                      } ${preset.isLight ? 'border border-zinc-300' : ''}`}
+                    >
+                      {active && (
+                        <Check
+                          className={`w-3.5 h-3.5 ${
+                            preset.isLight ? 'text-zinc-900' : 'text-white drop-shadow'
+                          }`}
+                        />
+                      )}
+                    </span>
+                    <span className="text-[10px] font-medium text-zinc-700 dark:text-zinc-300">
+                      {preset.label}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -903,7 +1322,7 @@ export const CardsView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <div className="grid grid-cols-3 gap-4">
             <div>
               <label className={LABEL_CLASS}>Día de corte</label>
               <input
@@ -927,19 +1346,6 @@ export const CardsView: React.FC = () => {
                 onChange={(e) => setForm({ ...form, paymentDueDay: e.target.value })}
                 className={`${INPUT_CLASS} font-mono`}
               />
-            </div>
-            <div>
-              <label className={LABEL_CLASS}>Red</label>
-              <select
-                value={form.network}
-                onChange={(e) => setForm({ ...form, network: e.target.value })}
-                className={INPUT_CLASS}
-              >
-                <option value="Visa">Visa</option>
-                <option value="Mastercard">Mastercard</option>
-                <option value="American Express">Amex</option>
-                <option value="Otra">Otra</option>
-              </select>
             </div>
             <div>
               <label className={LABEL_CLASS}>Últimos 4</label>
