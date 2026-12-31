@@ -26,6 +26,7 @@ import {
 } from '../../types/domain';
 import { compareISO, formatDateDMY, formatShortDM, getTodayISO } from '../../utils/date';
 import { centsToInputString, monthLabelEs, parseCurrencyToCents } from '../../utils/format';
+import { DateFilterCalendar, type DateFilterMode } from '../shared/DateFilterCalendar';
 import { Modal } from '../shared/Modal';
 import { MoneyText } from '../shared/MoneyText';
 import { TransactionModal } from '../shared/TransactionModal';
@@ -37,7 +38,6 @@ const SELECT_CLASS =
   'rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-800 dark:text-zinc-200';
 
 type MethodGroup = 'all' | 'banco' | 'tarjeta_credito' | 'efectivo';
-type DateFilterMode = 'none' | 'single' | 'range';
 
 function getPaymentMethodBadgeText(entry: MonthlyLedgerEntry, accountName?: string, cardName?: string): string {
   if (entry.isCreditCard) {
@@ -156,6 +156,16 @@ export const TransactionsView: React.FC = () => {
       searchQuery,
     ]
   );
+
+  // Días con movimientos/compromisos para mostrar indicadores sutiles en el calendario
+  const activityDates = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of baseEntries) {
+      const iso = (entry.date || '').slice(0, 10);
+      if (iso) set.add(iso);
+    }
+    return set;
+  }, [baseEntries]);
 
   const classifyMethodGroup = (entry: MonthlyLedgerEntry): Exclude<MethodGroup, 'all'> => {
     if (entry.isCreditCard || entry.rowKind === 'planned_card_payment' || entry.paymentMethod === 'tarjeta_credito') {
@@ -564,121 +574,23 @@ export const TransactionsView: React.FC = () => {
               <span>{dateButtonLabel}</span>
             </button>
 
-            {calendarOpen && (
-              <div className="absolute left-0 sm:left-auto sm:right-0 z-30 mt-2 w-72 rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-4 shadow-lg space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    Filtrar por fecha
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDateFilterMode('single');
-                      setDateSingle(todayIso);
-                      setDateFrom('');
-                      setDateTo('');
-                      setCalendarOpen(false);
-                    }}
-                    className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
-                  >
-                    Solo hoy
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDateFilterMode('single');
-                      if (!dateSingle) setDateSingle(todayIso);
-                    }}
-                    className={`rounded-md py-1 text-[11px] font-medium cursor-pointer ${
-                      dateFilterMode !== 'range'
-                        ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100'
-                        : 'text-zinc-500'
-                    }`}
-                  >
-                    Un día
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDateFilterMode('range')}
-                    className={`rounded-md py-1 text-[11px] font-medium cursor-pointer ${
-                      dateFilterMode === 'range'
-                        ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100'
-                        : 'text-zinc-500'
-                    }`}
-                  >
-                    Rango
-                  </button>
-                </div>
-
-                {dateFilterMode === 'range' ? (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-medium text-zinc-500 mb-1">Desde</label>
-                      <input
-                        type="date"
-                        value={dateFrom}
-                        onChange={(e) => {
-                          setDateFilterMode('range');
-                          setDateFrom(e.target.value);
-                        }}
-                        className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2 py-1.5 text-[11px] font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-medium text-zinc-500 mb-1">Hasta</label>
-                      <input
-                        type="date"
-                        value={dateTo}
-                        onChange={(e) => {
-                          setDateFilterMode('range');
-                          setDateTo(e.target.value);
-                        }}
-                        className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2 py-1.5 text-[11px] font-mono"
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    <label className="block text-[10px] font-medium text-zinc-500 mb-1">Día exacto</label>
-                    <input
-                      type="date"
-                      value={dateSingle}
-                      onChange={(e) => {
-                        setDateSingle(e.target.value);
-                        setDateFilterMode(e.target.value ? 'single' : 'none');
-                      }}
-                      className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1.5 text-xs font-mono"
-                    />
-                  </div>
-                )}
-
-                <div className="flex items-center justify-between pt-2 border-t border-zinc-100 dark:border-zinc-800">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDateFilterMode('none');
-                      setDateSingle('');
-                      setDateFrom('');
-                      setDateTo('');
-                      setCalendarOpen(false);
-                    }}
-                    className="text-[11px] font-medium text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
-                  >
-                    Quitar fecha
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCalendarOpen(false)}
-                    className="rounded-lg bg-teal-700 dark:bg-teal-500 px-3 py-1 text-[11px] font-semibold text-white dark:text-zinc-950 cursor-pointer"
-                  >
-                    Aplicar
-                  </button>
-                </div>
-              </div>
-            )}
+            <DateFilterCalendar
+              open={calendarOpen}
+              defaultYear={selectedYear}
+              defaultMonth={selectedMonth}
+              mode={dateFilterMode}
+              dateSingle={dateSingle}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              activityDates={activityDates}
+              onChange={(next) => {
+                setDateFilterMode(next.mode);
+                setDateSingle(next.dateSingle);
+                setDateFrom(next.dateFrom);
+                setDateTo(next.dateTo);
+              }}
+              onClose={() => setCalendarOpen(false)}
+            />
           </div>
         </div>
 
