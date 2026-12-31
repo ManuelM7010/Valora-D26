@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { CreditCard as CardIcon, Edit3, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, CreditCard as CardIcon, ChevronDown, Edit3, Plus, Trash2 } from 'lucide-react';
 import { useValora } from '../../context/ValoraContext';
 import { computeCreditCardStatement } from '../../engine';
 import type { CreditCard, CreditCardInput } from '../../types/domain';
@@ -11,6 +11,170 @@ import { MoneyText } from '../shared/MoneyText';
 const INPUT_CLASS =
   'w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-sm text-zinc-900 dark:text-zinc-100';
 const LABEL_CLASS = 'block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5';
+
+type BankTheme = {
+  id: 'bac' | 'cuscatlan' | 'promerica' | 'neutral';
+  issuerLabel: string;
+  gradientClass: string;
+  accentDotClass: string;
+  glintClass: string;
+};
+
+function resolveBankTheme(card: CreditCard): BankTheme {
+  const haystack = `${card.bank ?? ''} ${card.name ?? ''}`
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  if (haystack.includes('bac') || haystack.includes('credomatic')) {
+    return {
+      id: 'bac',
+      issuerLabel: card.bank?.trim() || 'BAC',
+      gradientClass: 'bg-gradient-to-br from-[#8F1120] via-[#B91C2C] to-[#3B0A14]',
+      accentDotClass: 'bg-rose-300/70',
+      glintClass: 'from-white/18 via-white/5 to-transparent',
+    };
+  }
+  if (haystack.includes('cuscatlan')) {
+    return {
+      id: 'cuscatlan',
+      issuerLabel: card.bank?.trim() || 'Cuscatlán',
+      gradientClass: 'bg-gradient-to-br from-[#0B2D6B] via-[#154A9E] to-[#071836]',
+      accentDotClass: 'bg-sky-300/75',
+      glintClass: 'from-sky-200/20 via-white/5 to-transparent',
+    };
+  }
+  if (haystack.includes('promerica') || /\bpm\b/.test(haystack)) {
+    return {
+      id: 'promerica',
+      issuerLabel: card.bank?.trim() || 'Promerica',
+      gradientClass: 'bg-gradient-to-br from-[#065F46] via-[#047857] to-[#022C22]',
+      accentDotClass: 'bg-emerald-300/75',
+      glintClass: 'from-emerald-200/20 via-white/5 to-transparent',
+    };
+  }
+  return {
+    id: 'neutral',
+    issuerLabel: card.bank?.trim() || 'Crédito',
+    gradientClass: 'bg-gradient-to-br from-zinc-700 via-zinc-800 to-zinc-950',
+    accentDotClass: 'bg-zinc-300/60',
+    glintClass: 'from-white/15 via-white/5 to-transparent',
+  };
+}
+
+const CardChipSvg: React.FC<{ className?: string }> = ({ className = 'w-7 h-5' }) => {
+  const gradientId = React.useId();
+  return (
+    <svg
+      viewBox="0 0 36 26"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <rect
+        x="0.75"
+        y="0.75"
+        width="34.5"
+        height="24.5"
+        rx="4.5"
+        fill={`url(#${gradientId})`}
+        stroke="rgba(255,255,255,0.45)"
+        strokeWidth="1"
+      />
+      <path
+        d="M0.75 9.5H12.5M0.75 16.5H12.5M23.5 9.5H35.25M23.5 16.5H35.25M12.5 0.75V25.25M23.5 0.75V25.25M12.5 13H23.5"
+        stroke="rgba(82,58,18,0.48)"
+        strokeWidth="1"
+      />
+      <defs>
+        <linearGradient id={gradientId} x1="0" y1="0" x2="36" y2="26" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F5E2B0" />
+          <stop offset="50%" stopColor="#D7B56D" />
+          <stop offset="100%" stopColor="#B89042" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+};
+
+const NetworkBadge: React.FC<{ network: string | null; compact?: boolean }> = ({
+  network,
+  compact = false,
+}) => {
+  const normalized = (network ?? '').trim().toLowerCase();
+
+  if (normalized.includes('visa')) {
+    return (
+      <svg
+        viewBox="0 0 46 16"
+        aria-label="Visa"
+        className={compact ? 'h-3.5 w-auto text-white/95' : 'h-4 w-auto text-white/95'}
+      >
+        <text
+          x="46"
+          y="13"
+          textAnchor="end"
+          fill="currentColor"
+          fontFamily="ui-sans-serif, system-ui, sans-serif"
+          fontSize="14"
+          fontWeight="800"
+          fontStyle="italic"
+          letterSpacing="-0.5"
+        >
+          VISA
+        </text>
+      </svg>
+    );
+  }
+
+  if (normalized.includes('master')) {
+    return (
+      <svg
+        viewBox="0 0 34 20"
+        aria-label="Mastercard"
+        className={compact ? 'h-4 w-auto' : 'h-5 w-auto'}
+      >
+        <circle cx="12.5" cy="10" r="7.5" fill="#EB001B" fillOpacity="0.92" />
+        <circle cx="21.5" cy="10" r="7.5" fill="#F79E1B" fillOpacity="0.9" />
+      </svg>
+    );
+  }
+
+  if (normalized.includes('amex') || normalized.includes('american')) {
+    return (
+      <span className="inline-flex items-center rounded border border-white/35 bg-white/10 px-1.5 py-0.5 font-mono text-[9px] font-bold tracking-wider text-white">
+        AMEX
+      </span>
+    );
+  }
+
+  return (
+    <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-white/80">
+      {network?.trim() || 'TDC'}
+    </span>
+  );
+};
+
+const IssuerMark: React.FC<{ theme: BankTheme }> = ({ theme }) => (
+  <span className="inline-flex items-center gap-1.5 min-w-0">
+    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${theme.accentDotClass}`} aria-hidden="true" />
+    <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-white/90 truncate">
+      {theme.issuerLabel}
+    </span>
+  </span>
+);
+
+function getLowAvailableStatus(
+  limitCents: number,
+  availableCreditCents: number,
+  utilizationPercent: number,
+  isBeforeOpening?: boolean
+): 'none' | 'low' | 'exhausted' {
+  if (isBeforeOpening || limitCents <= 0) return 'none';
+  if (availableCreditCents <= 0 || utilizationPercent >= 100) return 'exhausted';
+  if (availableCreditCents <= Math.round(limitCents * 0.2) || utilizationPercent >= 80) return 'low';
+  return 'none';
+}
 
 export const CardsView: React.FC = () => {
   const {
@@ -25,6 +189,7 @@ export const CardsView: React.FC = () => {
 
   const cycleKey = cycleKeyFromYearMonth(selectedYear, selectedMonth);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [expandedOutOfCycleKey, setExpandedOutOfCycleKey] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CreditCard | null>(null);
 
@@ -166,74 +331,154 @@ export const CardsView: React.FC = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Cards Selector Column */}
-          <div className="lg:col-span-4 space-y-3">
+          {/* Cards Selector Column — Compact Virtual Cards */}
+          <div className="lg:col-span-4 space-y-3.5">
             {statements.map(({ card, statement }) => {
               const selected = activeEntry?.card.id === card.id;
+              const theme = resolveBankTheme(card);
+              const alertStatus = getLowAvailableStatus(
+                card.limitCents,
+                statement.availableCreditCents,
+                statement.utilizationPercent,
+                statement.isBeforeOpening
+              );
+              const isLow = alertStatus !== 'none';
               return (
                 <div
                   key={card.id}
                   onClick={() => setSelectedCardId(card.id)}
                   role="button"
                   tabIndex={0}
-                  onKeyDown={(e) => e.key === 'Enter' && setSelectedCardId(card.id)}
-                  className={`rounded-2xl border p-4 cursor-pointer transition-colors ${
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedCardId(card.id);
+                    }
+                  }}
+                  className={`rounded-2xl border overflow-hidden cursor-pointer transition-all bg-white dark:bg-zinc-900 ${
                     selected
-                      ? 'border-teal-600/60 dark:border-teal-400/50 bg-white dark:bg-zinc-900'
-                      : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 hover:bg-zinc-50 dark:hover:bg-zinc-900'
+                      ? 'border-teal-600/70 dark:border-teal-400/60 ring-2 ring-teal-500/15'
+                      : isLow
+                        ? 'border-amber-300/80 dark:border-amber-500/40 hover:border-amber-400 dark:hover:border-amber-500/60'
+                        : 'border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-display text-sm font-semibold truncate">{card.name}</p>
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                        {card.bank || card.network || 'Crédito'}
-                        {card.last4Digits ? ` · •••• ${card.last4Digits}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(card)}
-                        aria-label="Editar tarjeta"
-                        className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(card)}
-                        aria-label="Eliminar tarjeta"
-                        className="p-1.5 rounded-md text-zinc-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 flex items-end justify-between gap-2">
-                    <div>
-                      <p className="text-[11px] text-zinc-500">Pago del ciclo</p>
-                      <p className="font-display text-lg font-semibold">
-                        <MoneyText cents={statement.statementBalanceCents} />
-                      </p>
-                    </div>
-                    <span className="font-mono text-xs text-zinc-500 tabular-nums">
-                      {statement.utilizationPercent}% uso
-                    </span>
-                  </div>
-
-                  <div className="mt-2 h-1.5 w-full rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                  {/* Virtual Card Face */}
+                  <div className={`relative px-4 pt-3.5 pb-3.5 text-white ${theme.gradientClass}`}>
                     <div
-                      className={`h-full rounded-full transition-all ${
-                        statement.utilizationPercent >= 80
-                          ? 'bg-red-500'
-                          : statement.utilizationPercent >= 50
-                            ? 'bg-amber-500'
-                            : 'bg-teal-600 dark:bg-teal-400'
-                      }`}
-                      style={{ width: `${statement.utilizationPercent}%` }}
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute inset-0 bg-gradient-to-tr ${theme.glintClass}`}
                     />
+                    <div className="relative flex items-center justify-between gap-2">
+                      <IssuerMark theme={theme} />
+                      <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <NetworkBadge network={card.network} compact />
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(card)}
+                          aria-label="Editar tarjeta"
+                          className="ml-1 p-1 rounded-md text-white/65 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(card)}
+                          aria-label="Eliminar tarjeta"
+                          className="p-1 rounded-md text-white/65 hover:text-rose-200 hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="relative mt-3 flex items-center gap-2.5">
+                      <CardChipSvg className="w-7 h-5 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="font-display text-sm font-semibold leading-tight text-white truncate">
+                          {card.name}
+                        </p>
+                        <p className="font-mono text-[11px] tracking-[0.14em] text-white/80 tabular-nums">
+                          •••• {card.last4Digits || '----'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="relative mt-3 flex items-end justify-between gap-2">
+                      <div>
+                        <p className="text-[10px] uppercase tracking-wider text-white/70">Pago del ciclo</p>
+                        <p className="font-display text-lg font-semibold leading-tight text-white tabular-nums">
+                          <MoneyText cents={statement.statementBalanceCents} />
+                        </p>
+                      </div>
+                      <span
+                        className={`font-mono text-[11px] font-medium tabular-nums ${
+                          alertStatus === 'exhausted'
+                            ? 'text-rose-200'
+                            : alertStatus === 'low'
+                              ? 'text-amber-200'
+                              : 'text-white/85'
+                        }`}
+                      >
+                        {statement.utilizationPercent}% uso
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Compact Limit, Available & Utilization Strip */}
+                  <div className="px-4 py-3 space-y-2 bg-white dark:bg-zinc-900">
+                    <div className="h-1.5 w-full rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          alertStatus === 'exhausted'
+                            ? 'bg-red-500'
+                            : alertStatus === 'low' || statement.utilizationPercent >= 60
+                              ? 'bg-amber-500'
+                              : 'bg-teal-600 dark:bg-teal-400'
+                        }`}
+                        style={{ width: `${Math.min(100, Math.max(0, statement.utilizationPercent))}%` }}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 text-[11px]">
+                      <div className="min-w-0">
+                        <span className="text-zinc-500 dark:text-zinc-400">Disponible </span>
+                        <MoneyText
+                          cents={statement.availableCreditCents}
+                          className={`font-semibold tabular-nums ${
+                            alertStatus === 'exhausted'
+                              ? 'text-red-600 dark:text-red-400'
+                              : alertStatus === 'low'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-zinc-900 dark:text-zinc-100'
+                          }`}
+                        />
+                      </div>
+                      <div className="shrink-0">
+                        <span className="text-zinc-500 dark:text-zinc-400">Límite </span>
+                        <MoneyText
+                          cents={card.limitCents}
+                          className="font-medium tabular-nums text-zinc-700 dark:text-zinc-300"
+                        />
+                      </div>
+                    </div>
+
+                    {isLow && (
+                      <div
+                        className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] ${
+                          alertStatus === 'exhausted'
+                            ? 'bg-red-50/80 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                            : 'bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
+                        }`}
+                      >
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>
+                          {alertStatus === 'exhausted'
+                            ? 'Disponible agotado en este ciclo'
+                            : 'Disponible bajo · cerca del límite'}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -244,69 +489,161 @@ export const CardsView: React.FC = () => {
           {activeEntry && (
             <div className="lg:col-span-8 space-y-6">
               <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6">
-                <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-zinc-200 dark:border-zinc-800">
-                  <div>
-                    <h2 className="font-display text-xl font-semibold">{activeEntry.card.name}</h2>
-                    <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                      Periodo {formatDateDMY(activeEntry.statement.periodStart)} –{' '}
-                      {formatDateDMY(activeEntry.statement.periodEnd)} · Corte día {activeEntry.card.cutOffDay} · Vence{' '}
-                      <span className="font-medium text-zinc-800 dark:text-zinc-200">
-                        {formatDateDMY(activeEntry.statement.dueDate)}
-                      </span>
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openQuickCreate({
-                        type: 'pago_tarjeta',
-                        creditCardId: activeEntry.card.id,
-                        creditCardCycleKey: cycleKey,
-                        amountCents: activeEntry.statement.statementBalanceCents,
-                        concept: `Pago ${activeEntry.card.name} (${cycleKey})`,
-                        date: getTodayISO(),
-                        paymentMethod: 'transferencia',
-                      })
-                    }
-                    className="rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 px-4 py-2 text-xs font-semibold text-white dark:text-zinc-950 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    Registrar abono
-                  </button>
-                </div>
+                {(() => {
+                  const headerTheme = resolveBankTheme(activeEntry.card);
+                  const headerAlert = getLowAvailableStatus(
+                    activeEntry.card.limitCents,
+                    activeEntry.statement.availableCreditCents,
+                    activeEntry.statement.utilizationPercent,
+                    activeEntry.statement.isBeforeOpening
+                  );
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-zinc-200 dark:border-zinc-800">
+                        <div className="flex items-center gap-4 min-w-0">
+                          <div
+                            className={`relative hidden sm:flex flex-col justify-between w-40 h-24 shrink-0 rounded-xl p-3 text-white overflow-hidden shadow-sm ${headerTheme.gradientClass}`}
+                          >
+                            <div
+                              aria-hidden="true"
+                              className={`pointer-events-none absolute inset-0 bg-gradient-to-tr ${headerTheme.glintClass}`}
+                            />
+                            <div className="relative flex items-center justify-between gap-1">
+                              <IssuerMark theme={headerTheme} />
+                              <NetworkBadge network={activeEntry.card.network} compact />
+                            </div>
+                            <div className="relative flex items-center justify-between gap-2">
+                              <CardChipSvg className="w-6 h-4 shrink-0" />
+                              <span className="font-mono text-[11px] tracking-[0.12em] text-white/90 tabular-nums">
+                                •••• {activeEntry.card.last4Digits || '----'}
+                              </span>
+                            </div>
+                          </div>
 
-                {activeEntry.statement.isBeforeOpening && (
-                  <p className="mt-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 px-4 py-2.5 text-xs text-zinc-600 dark:text-zinc-400">
-                    Mes anterior a la fecha de apertura efectiva: la deuda y el saldo inicial se muestran en $0.00 sin
-                    arrastrar movimientos futuros.
-                  </p>
-                )}
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h2 className="font-display text-xl font-semibold truncate">
+                                {activeEntry.card.name}
+                              </h2>
+                              <span className="sm:hidden font-mono text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+                                •••• {activeEntry.card.last4Digits || '----'}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                              Periodo {formatDateDMY(activeEntry.statement.periodStart)} –{' '}
+                              {formatDateDMY(activeEntry.statement.periodEnd)} · Corte día{' '}
+                              {activeEntry.card.cutOffDay} · Vence{' '}
+                              <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                                {formatDateDMY(activeEntry.statement.dueDate)}
+                              </span>
+                            </p>
+                            <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span>
+                                Límite:{' '}
+                                <MoneyText
+                                  cents={activeEntry.card.limitCents}
+                                  className="font-medium text-zinc-800 dark:text-zinc-200 tabular-nums"
+                                />
+                              </span>
+                              <span>·</span>
+                              <span
+                                className={`font-mono tabular-nums ${
+                                  headerAlert === 'exhausted'
+                                    ? 'text-red-600 dark:text-red-400 font-semibold'
+                                    : headerAlert === 'low'
+                                      ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                                      : 'text-zinc-700 dark:text-zinc-300'
+                                }`}
+                              >
+                                {activeEntry.statement.utilizationPercent}% uso
+                              </span>
+                            </p>
+                          </div>
+                        </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-5 border-b border-zinc-200 dark:border-zinc-800">
-                  <div>
-                    <p className="text-xs text-zinc-500">Pago sin intereses</p>
-                    <p className="mt-1 font-display text-lg font-semibold text-teal-700 dark:text-teal-400">
-                      <MoneyText cents={activeEntry.statement.statementBalanceCents} />
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-zinc-500">Deuda del ciclo</p>
-                    <p className="mt-1 font-display text-lg font-semibold">
-                      <MoneyText cents={activeEntry.statement.totalDebtCents} />
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-zinc-500">Abonos aplicados</p>
-                    <p className="mt-1 font-display text-lg font-semibold text-teal-700 dark:text-teal-400">
-                      <MoneyText cents={activeEntry.statement.paymentsAppliedCents} />
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-zinc-500">Disponible</p>
-                    <p className="mt-1 font-display text-lg font-semibold">
-                      <MoneyText cents={activeEntry.statement.availableCreditCents} />
-                    </p>
-                  </div>
-                </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openQuickCreate({
+                              type: 'pago_tarjeta',
+                              creditCardId: activeEntry.card.id,
+                              creditCardCycleKey: cycleKey,
+                              amountCents: activeEntry.statement.statementBalanceCents,
+                              concept: `Pago ${activeEntry.card.name} (${cycleKey})`,
+                              date: getTodayISO(),
+                              paymentMethod: 'transferencia',
+                            })
+                          }
+                          className="rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 px-4 py-2 text-xs font-semibold text-white dark:text-zinc-950 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          Registrar abono
+                        </button>
+                      </div>
+
+                      {activeEntry.statement.isBeforeOpening && (
+                        <p className="mt-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 px-4 py-2.5 text-xs text-zinc-600 dark:text-zinc-400">
+                          Mes anterior a la fecha de apertura efectiva: la deuda y el saldo inicial se muestran en $0.00 sin
+                          arrastrar movimientos futuros.
+                        </p>
+                      )}
+
+                      {headerAlert !== 'none' && (
+                        <div
+                          className={`mt-4 flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs ${
+                            headerAlert === 'exhausted'
+                              ? 'border-red-500/30 bg-red-50/70 dark:bg-red-950/25 text-red-700 dark:text-red-300'
+                              : 'border-amber-500/30 bg-amber-50/70 dark:bg-amber-950/25 text-amber-800 dark:text-amber-300'
+                          }`}
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {headerAlert === 'exhausted'
+                              ? `Has alcanzado el límite de esta tarjeta (${activeEntry.statement.utilizationPercent}% de uso).`
+                              : `Disponible bajo: utilizas ${activeEntry.statement.utilizationPercent}% del límite de esta tarjeta.`}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-5 border-b border-zinc-200 dark:border-zinc-800">
+                        <div>
+                          <p className="text-xs text-zinc-500">Pago sin intereses</p>
+                          <p className="mt-1 font-display text-lg font-semibold text-teal-700 dark:text-teal-400">
+                            <MoneyText cents={activeEntry.statement.statementBalanceCents} />
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-zinc-500">Deuda del ciclo</p>
+                          <p className="mt-1 font-display text-lg font-semibold">
+                            <MoneyText cents={activeEntry.statement.totalDebtCents} />
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-zinc-500">Abonos aplicados</p>
+                          <p className="mt-1 font-display text-lg font-semibold text-teal-700 dark:text-teal-400">
+                            <MoneyText cents={activeEntry.statement.paymentsAppliedCents} />
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-zinc-500">Disponible</p>
+                          <p
+                            className={`mt-1 font-display text-lg font-semibold ${
+                              headerAlert === 'exhausted'
+                                ? 'text-red-600 dark:text-red-400'
+                                : headerAlert === 'low'
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : ''
+                            }`}
+                          >
+                            <MoneyText cents={activeEntry.statement.availableCreditCents} />
+                          </p>
+                          <p className="text-[11px] text-zinc-500 tabular-nums">
+                            de <MoneyText cents={activeEntry.card.limitCents} />
+                          </p>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-4 text-xs">
                   <div>
@@ -430,48 +767,83 @@ export const CardsView: React.FC = () => {
               </section>
 
               {!activeEntry.statement.isBeforeOpening &&
-                (activeEntry.statement.outOfCycleTransactions?.length ?? 0) > 0 && (
-                  <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
-                    <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="font-display text-sm font-semibold">
+                (activeEntry.statement.outOfCycleTransactions?.length ?? 0) > 0 && (() => {
+                  const outOfCycleItems = activeEntry.statement.outOfCycleTransactions ?? [];
+                  const outOfCycleKey = `${activeEntry.card.id}:${cycleKey}`;
+                  const isOutOfCycleExpanded = expandedOutOfCycleKey === outOfCycleKey;
+                  return (
+                    <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+                      <button
+                        type="button"
+                        aria-expanded={isOutOfCycleExpanded}
+                        onClick={() =>
+                          setExpandedOutOfCycleKey((prev) =>
+                            prev === outOfCycleKey ? null : outOfCycleKey
+                          )
+                        }
+                        className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors cursor-pointer"
+                      >
+                        <span className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                           Fuera de este ciclo / próximos cortes
-                        </h3>
-                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                          Estos cargos pertenecen a otro corte y no suman al saldo de {cycleKey}.
-                        </p>
-                      </div>
-                      <MoneyText
-                        cents={activeEntry.statement.outOfCycleChargesCents ?? 0}
-                        className="text-xs font-semibold text-zinc-600 dark:text-zinc-300"
-                      />
-                    </div>
+                        </span>
+                        <span className="flex items-center gap-2 shrink-0">
+                          <MoneyText
+                            cents={activeEntry.statement.outOfCycleChargesCents ?? 0}
+                            className="text-xs font-semibold tabular-nums text-zinc-700 dark:text-zinc-200"
+                          />
+                          <ChevronDown
+                            className={`w-4 h-4 text-zinc-400 transition-transform ${
+                              isOutOfCycleExpanded ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </span>
+                      </button>
 
-                    <div className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
-                      {(activeEntry.statement.outOfCycleTransactions ?? []).map(({ transaction: tx, targetCycleKey }) => {
-                        const isCredit = tx.type === 'ingreso' || tx.type === 'pago_tarjeta';
-                        const txDate = tx.status === 'realizado' ? tx.realDate || tx.date : tx.expectedDate || tx.date;
-                        return (
-                          <div key={tx.id} className="px-5 py-3 flex items-center justify-between gap-4 text-xs opacity-80">
-                            <div className="min-w-0">
-                              <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">{tx.concept}</p>
-                              <p className="text-zinc-500 dark:text-zinc-400">
-                                {formatDateDMY(txDate)} · Ciclo {targetCycleKey}
-                                {tx.type === 'cuota_tarjeta' ? ' · Cuota' : isCredit ? ' · Abono' : ' · Compra'}
-                                {tx.status === 'planificado' ? ' · Planificado' : ' · Realizado'}
-                              </p>
-                            </div>
-                            <MoneyText
-                              cents={isCredit ? -tx.amountCents : tx.amountCents}
-                              showSign={isCredit}
-                              className="font-medium shrink-0 text-zinc-600 dark:text-zinc-300"
-                            />
+                      {isOutOfCycleExpanded && (
+                        <div className="border-t border-zinc-200 dark:border-zinc-800">
+                          <p className="px-5 py-2.5 text-[11px] text-zinc-500 dark:text-zinc-400 border-b border-zinc-100 dark:border-zinc-800/70">
+                            Estos cargos pertenecen a otro corte y no suman al saldo de {cycleKey}.
+                          </p>
+                          <div className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
+                            {outOfCycleItems.map(({ transaction: tx, targetCycleKey }) => {
+                              const isCredit = tx.type === 'ingreso' || tx.type === 'pago_tarjeta';
+                              const txDate =
+                                tx.status === 'realizado'
+                                  ? tx.realDate || tx.date
+                                  : tx.expectedDate || tx.date;
+                              return (
+                                <div
+                                  key={tx.id}
+                                  className="px-5 py-3 flex items-center justify-between gap-4 text-xs opacity-80"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                                      {tx.concept}
+                                    </p>
+                                    <p className="text-zinc-500 dark:text-zinc-400">
+                                      {formatDateDMY(txDate)} · Ciclo {targetCycleKey}
+                                      {tx.type === 'cuota_tarjeta'
+                                        ? ' · Cuota'
+                                        : isCredit
+                                          ? ' · Abono'
+                                          : ' · Compra'}
+                                      {tx.status === 'planificado' ? ' · Planificado' : ' · Realizado'}
+                                    </p>
+                                  </div>
+                                  <MoneyText
+                                    cents={isCredit ? -tx.amountCents : tx.amountCents}
+                                    showSign={isCredit}
+                                    className="font-medium shrink-0 text-zinc-600 dark:text-zinc-300"
+                                  />
+                                </div>
+                              );
+                            })}
                           </div>
-                        );
-                      })}
-                    </div>
-                  </section>
-                )}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()}
             </div>
           )}
         </div>
