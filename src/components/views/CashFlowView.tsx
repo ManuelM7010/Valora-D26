@@ -1,5 +1,16 @@
-import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, Plus } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
+  CalendarDays,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  ShieldCheck,
+  Wallet,
+} from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -11,11 +22,27 @@ import {
   YAxis,
 } from 'recharts';
 import { useValora } from '../../context/ValoraContext';
-import { buildDailyCashFlow, getLiquidityDeltaCents } from '../../engine';
+import {
+  buildDailyCashFlow,
+  getEffectiveAccountOpeningDate,
+  getLiquidityDeltaCents,
+} from '../../engine';
 import { TRANSACTION_STATUS_LABELS, TRANSACTION_TYPE_LABELS } from '../../types/domain';
-import { formatDateDMY } from '../../utils/date';
+import { compareISO, formatDateDMY, toISODate } from '../../utils/date';
 import { formatMoney, monthLabelEs } from '../../utils/format';
+import { Modal } from '../shared/Modal';
 import { MoneyText } from '../shared/MoneyText';
+
+type KpiModalType = 'opening' | 'income' | 'expense' | 'closing' | null;
+
+type FlowDetailRow = {
+  id: string;
+  date: string;
+  concept: string;
+  subtitle: string;
+  isRealized: boolean;
+  amountCents: number;
+};
 
 export const CashFlowView: React.FC = () => {
   const {
@@ -30,6 +57,8 @@ export const CashFlowView: React.FC = () => {
 
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
   const [onlyActivityDays, setOnlyActivityDays] = useState(false);
+  const [activeKpiModal, setActiveKpiModal] = useState<KpiModalType>(null);
+  const dayRowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
 
   const flow = useMemo(
     () =>
@@ -85,72 +114,396 @@ export const CashFlowView: React.FC = () => {
     [flow.points, onlyActivityDays]
   );
 
+  const { prevMonthLabel, nextMonthLabel, monthFirstDay } = useMemo(() => {
+    const prevYear = selectedMonth === 1 ? selectedYear - 1 : selectedYear;
+    const prevMonth = selectedMonth === 1 ? 12 : selectedMonth - 1;
+    const nextYear = selectedMonth === 12 ? selectedYear + 1 : selectedYear;
+    const nextMonth = selectedMonth === 12 ? 1 : selectedMonth + 1;
+    return {
+      prevMonthLabel: monthLabelEs(prevYear, prevMonth),
+      nextMonthLabel: monthLabelEs(nextYear, nextMonth),
+      monthFirstDay: toISODate(selectedYear, selectedMonth, 1),
+    };
+  }, [selectedYear, selectedMonth]);
+
+  const minPoint = useMemo(() => {
+    if (flow.points.length === 0) return null;
+    let lowest = flow.points[0];
+    for (const pt of flow.points) {
+      if (pt.projectedBalanceCents < lowest.projectedBalanceCents) {
+        lowest = pt;
+      }
+    }
+    return lowest;
+  }, [flow.points]);
+
+  const openingBreakdown = useMemo(() => {
+    const accountsBeforeMonth = data.accounts
+      .filter((a) => a.isActive)
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        effectiveOpen: getEffectiveAccountOpeningDate(a),
+        initialBalanceCents: a.initialBalanceCents,
+      }))
+      .filter((a) => a.effectiveOpen && compareISO(a.effectiveOpen, monthFirstDay) < 0);
+
+    const accountsInitialSum = accountsBeforeMonth.reduce((sum, a) => sum + a.initialBalanceCents, 0);
+    const priorNetFlowCents = flow.openingBalanceCents - accountsInitialSum;
+    return {
+      accountsBeforeMonth,
+      accountsInitialSum,
+      priorNetFlowCents,
+    };
+  }, [data.accounts, monthFirstDay, flow.openingBalanceCents]);
+
+  const { incomeRows, expenseRows } = useMemo(() => {
+    const inc: FlowDetailRow[] = [];
+    const exp: FlowDetailRow[] = [];
+
+    for (const pt of flow.points) {
+      for (const tx of pt.transactions) {
+        const delta = getLiquidityDeltaCents(tx);
+        if (delta === 0) continue; // Excluye gasto_desde_ahorro, transferencias y cargos TDC
+        const isRealized = tx.status === 'realizado';
+        const row: FlowDetailRow = {
+          id: tx.id,
+          date: pt.date,
+          concept: tx.concept,
+          subtitle: `${TRANSACTION_TYPE_LABELS[tx.type]} · ${isRealized ? 'Realizado' : 'Planificado'}`,
+          isRealized,
+          amountCents: Math.abs(delta),
+        };
+        if (delta > 0) inc.push(row);
+        else exp.push(row);
+      }
+
+      for (const item of pt.plannedCommitments ?? []) {
+        exp.push({
+          id: `cmt-${item.commitmentId}-${item.periodMonth}`,
+          date: pt.date,
+          concept: item.title,
+          subtitle: `${item.routingLabel} · Planificado${
+            item.installmentNumber && item.totalInstallments
+              ? ` · Cuota ${item.installmentNumber}/${item.totalInstallments}`
+              : ''
+          }`,
+          isRealized: false,
+          amountCents: item.amountCents,
+        });
+      }
+
+      for (const cp of pt.plannedCardPayments ?? []) {
+        exp.push({
+          id: `tdc-${cp.cardId}-${cp.periodMonth}`,
+          date: pt.date,
+          concept: `Pago ${cp.cardName}`,
+          subtitle: `Pago TDC · Ciclo ${cp.cycleKey}${cp.isPartial ? ' · Remanente' : ''} · Planificado`,
+          isRealized: false,
+          amountCents: cp.projectedAmountCents,
+        });
+      }
+    }
+
+    return { incomeRows: inc, expenseRows: exp };
+  }, [flow.points]);
+
   const isDark = theme === 'dark';
   const totalVarianceCents = flow.closingProjectedBalanceCents - flow.closingRealBalanceCents;
+  const totalIncomeProjectedCents = flow.totalRealIncomeCents + flow.totalPlannedIncomeCents;
+  const totalExpenseProjectedCents = flow.totalRealExpenseCents + flow.totalPlannedExpenseCents;
+
+  const minBalanceCents = minPoint?.projectedBalanceCents ?? flow.minProjectedBalanceCents;
+  const isOverdraftFloor = minBalanceCents < 0 || flow.overdraftDaysCount > 0;
+  const isCautionFloor = !isOverdraftFloor && (minBalanceCents === 0 || minBalanceCents < 10000);
+  const isContinuousClosing = flow.closingProjectedBalanceCents >= 0;
+
+  const handleJumpToDay = (dateIso: string | undefined) => {
+    if (!dateIso) return;
+    setOnlyActivityDays(false);
+    setExpandedDate(dateIso);
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        dayRowRefs.current[dateIso]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 40);
+    });
+  };
 
   return (
     <div className="space-y-6">
-      {/* KPI Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5">
-          <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Saldo inicial</p>
-          <p className="mt-2 font-display text-xl font-semibold">
-            <MoneyText cents={flow.openingBalanceCents} />
-          </p>
-          <p className="mt-1 text-xs text-zinc-500">
-            {monthLabelEs(selectedYear, selectedMonth)}
-            {flow.rpcOpeningCents !== flow.openingBalanceCents ? (
-              <>
-                {' '}· Base RPC: <MoneyText cents={flow.rpcOpeningCents} />
-              </>
-            ) : null}
-          </p>
-        </div>
+      {/* 5 Horizontal KPI Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
+        {/* 1. Saldo inicial (día 1) */}
+        <article className="rounded-2xl border border-sky-200/80 dark:border-sky-900/60 bg-sky-50/55 dark:bg-sky-950/25 p-4 flex flex-col justify-between gap-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Wallet className="w-3.5 h-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+              <p className="text-[11px] font-semibold text-sky-900 dark:text-sky-200 truncate">
+                Saldo inicial (día 1)
+              </p>
+            </div>
+            <span className="shrink-0 rounded-full bg-sky-100/90 dark:bg-sky-900/60 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+              Mes anterior
+            </span>
+          </div>
 
-        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5">
-          <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Flujo real acumulado</p>
-          <p className="mt-2 font-display text-xl font-semibold">
-            <MoneyText
-              cents={flow.totalRealIncomeCents - flow.totalRealExpenseCents}
-              showSign
-              className={
-                flow.totalRealIncomeCents - flow.totalRealExpenseCents >= 0
-                  ? 'text-teal-700 dark:text-teal-400'
-                  : 'text-red-600 dark:text-red-400'
-              }
-            />
-          </p>
-          <p className="mt-1 text-xs text-zinc-500">
-            +<MoneyText cents={flow.totalRealIncomeCents} /> · −<MoneyText cents={flow.totalRealExpenseCents} />
-          </p>
-        </div>
+          <div>
+            <p className="font-display text-xl font-semibold text-zinc-900 dark:text-zinc-50 tabular-nums">
+              <MoneyText cents={flow.openingBalanceCents} />
+            </p>
+            <p className="mt-1 text-[11px] text-sky-800/75 dark:text-sky-300/75 truncate">
+              Arrastre de {prevMonthLabel}
+            </p>
+          </div>
 
-        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5">
-          <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Cierre proyectado</p>
-          <p className="mt-2 font-display text-xl font-semibold">
-            <MoneyText
-              cents={flow.closingProjectedBalanceCents}
-              className={flow.closingProjectedBalanceCents < 0 ? 'text-red-600 dark:text-red-400' : ''}
-            />
-          </p>
-          <p className="mt-1 text-xs text-zinc-500">
-            Variación vs real: <MoneyText cents={totalVarianceCents} showSign />
-          </p>
-        </div>
+          <div className="pt-2 border-t border-sky-200/60 dark:border-sky-900/40 flex items-center justify-between text-[11px]">
+            <span className="text-sky-800/70 dark:text-sky-300/70 truncate">
+              {openingBreakdown.accountsBeforeMonth.length} cta(s) activa(s)
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveKpiModal('opening')}
+              className="shrink-0 font-semibold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+            >
+              Detalle
+            </button>
+          </div>
+        </article>
 
-        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5">
-          <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">Días en sobregiro</p>
-          <p
-            className={`mt-2 font-display text-xl font-semibold font-mono tabular-nums ${
-              flow.overdraftDaysCount > 0 ? 'text-red-600 dark:text-red-400' : 'text-teal-700 dark:text-teal-400'
+        {/* 2. Ingresos del mes */}
+        <article className="rounded-2xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/55 dark:bg-emerald-950/25 p-4 flex flex-col justify-between gap-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <ArrowUpRight className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <p className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-200 truncate">
+                Ingresos del mes
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <p className="font-display text-xl font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+              <MoneyText cents={totalIncomeProjectedCents} showSign />
+            </p>
+            <p className="mt-1 text-[11px] text-emerald-900/75 dark:text-emerald-300/80 font-mono tabular-nums truncate">
+              R: <MoneyText cents={flow.totalRealIncomeCents} /> · P:{' '}
+              <MoneyText cents={flow.totalPlannedIncomeCents} />
+            </p>
+          </div>
+
+          <div className="pt-2 border-t border-emerald-200/60 dark:border-emerald-900/40 flex items-center justify-between text-[11px]">
+            <span className="text-emerald-800/70 dark:text-emerald-300/70 truncate">
+              {incomeRows.length} movimiento(s)
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveKpiModal('income')}
+              className="shrink-0 font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+            >
+              Ver
+            </button>
+          </div>
+        </article>
+
+        {/* 3. Gastos & obligaciones */}
+        <article className="rounded-2xl border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/55 dark:bg-rose-950/25 p-4 flex flex-col justify-between gap-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <ArrowDownRight className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+              <p className="text-[11px] font-semibold text-rose-900 dark:text-rose-200 truncate">
+                Gastos &amp; obligaciones
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <p className="font-display text-xl font-semibold text-rose-700 dark:text-rose-400 tabular-nums">
+              <MoneyText cents={-totalExpenseProjectedCents} showSign />
+            </p>
+            <p className="mt-1 text-[11px] text-rose-900/75 dark:text-rose-300/80 font-mono tabular-nums truncate">
+              R: <MoneyText cents={flow.totalRealExpenseCents} /> · P:{' '}
+              <MoneyText cents={flow.totalPlannedExpenseCents} />
+            </p>
+          </div>
+
+          <div className="pt-2 border-t border-rose-200/60 dark:border-rose-900/40 flex items-center justify-between text-[11px]">
+            <span className="text-rose-800/70 dark:text-rose-300/70 truncate">
+              {expenseRows.length} partida(s)
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveKpiModal('expense')}
+              className="shrink-0 font-semibold text-rose-700 dark:text-rose-300 hover:underline cursor-pointer"
+            >
+              Ver
+            </button>
+          </div>
+        </article>
+
+        {/* 4. Saldo final estimado */}
+        <article className="rounded-2xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/25 p-4 flex flex-col justify-between gap-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-[11px] font-semibold text-indigo-950 dark:text-indigo-200 truncate">
+              Saldo final estimado
+            </p>
+            <span
+              className={`shrink-0 inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                isContinuousClosing
+                  ? 'bg-indigo-100/90 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300'
+                  : 'bg-red-100/90 dark:bg-red-900/60 text-red-700 dark:text-red-300'
+              }`}
+            >
+              {isContinuousClosing ? (
+                <>
+                  Continuo <Check className="w-2.5 h-2.5" />
+                </>
+              ) : (
+                'Déficit'
+              )}
+            </span>
+          </div>
+
+          <div>
+            <p
+              className={`font-display text-xl font-semibold tabular-nums ${
+                flow.closingProjectedBalanceCents < 0
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-zinc-900 dark:text-zinc-50'
+              }`}
+            >
+              <MoneyText cents={flow.closingProjectedBalanceCents} />
+            </p>
+            <p className="mt-1 text-[11px] text-indigo-900/75 dark:text-indigo-300/75 truncate">
+              Apertura de {nextMonthLabel}
+            </p>
+          </div>
+
+          <div className="pt-2 border-t border-indigo-200/60 dark:border-indigo-900/40 flex items-center justify-between text-[11px]">
+            <span className="text-indigo-800/70 dark:text-indigo-300/70 font-mono tabular-nums truncate">
+              Var: <MoneyText cents={totalVarianceCents} showSign />
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveKpiModal('closing')}
+              className="shrink-0 font-semibold text-indigo-700 dark:text-indigo-300 hover:underline cursor-pointer"
+            >
+              Detalle
+            </button>
+          </div>
+        </article>
+
+        {/* 5. Menor liquidez */}
+        <article
+          className={`rounded-2xl border p-4 flex flex-col justify-between gap-2.5 sm:col-span-2 lg:col-span-1 ${
+            isOverdraftFloor
+              ? 'border-red-300/80 dark:border-red-900/70 bg-red-50/60 dark:bg-red-950/30'
+              : isCautionFloor
+                ? 'border-amber-300/80 dark:border-amber-900/70 bg-amber-50/60 dark:bg-amber-950/25'
+                : 'border-teal-200/80 dark:border-teal-900/60 bg-teal-50/55 dark:bg-teal-950/25'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {isOverdraftFloor || isCautionFloor ? (
+                <AlertTriangle
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isOverdraftFloor
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+              )}
+              <p
+                className={`text-[11px] font-semibold truncate ${
+                  isOverdraftFloor
+                    ? 'text-red-900 dark:text-red-200'
+                    : isCautionFloor
+                      ? 'text-amber-900 dark:text-amber-200'
+                      : 'text-teal-900 dark:text-teal-200'
+                }`}
+              >
+                Menor liquidez
+              </p>
+            </div>
+            <span
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                isOverdraftFloor
+                  ? 'bg-red-100/90 dark:bg-red-900/60 text-red-700 dark:text-red-300'
+                  : isCautionFloor
+                    ? 'bg-amber-100/90 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300'
+                    : 'bg-teal-100/90 dark:bg-teal-900/60 text-teal-800 dark:text-teal-300'
+              }`}
+            >
+              {isOverdraftFloor ? 'Sobregiro' : isCautionFloor ? 'Alerta baja' : 'Suelo seguro'}
+            </span>
+          </div>
+
+          <div>
+            <p
+              className={`font-display text-xl font-semibold tabular-nums ${
+                isOverdraftFloor
+                  ? 'text-red-600 dark:text-red-400'
+                  : isCautionFloor
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-teal-800 dark:text-teal-300'
+              }`}
+            >
+              <MoneyText cents={minBalanceCents} />
+            </p>
+            <p
+              className={`mt-1 text-[11px] flex items-center gap-1 truncate ${
+                isOverdraftFloor
+                  ? 'text-red-800/80 dark:text-red-300/80'
+                  : isCautionFloor
+                    ? 'text-amber-900/75 dark:text-amber-300/80'
+                    : 'text-teal-900/75 dark:text-teal-300/75'
+              }`}
+            >
+              <CalendarDays className="w-3 h-3 shrink-0" />
+              {minPoint ? `Día ${minPoint.dayNumber} · ${minPoint.label}` : 'Sin datos'}
+            </p>
+          </div>
+
+          <div
+            className={`pt-2 border-t flex items-center justify-between text-[11px] ${
+              isOverdraftFloor
+                ? 'border-red-200/70 dark:border-red-900/50'
+                : isCautionFloor
+                  ? 'border-amber-200/70 dark:border-amber-900/50'
+                  : 'border-teal-200/70 dark:border-teal-900/40'
             }`}
           >
-            {flow.overdraftDaysCount}
-          </p>
-          <p className="mt-1 text-xs text-zinc-500">
-            Mínimo proyectado: <MoneyText cents={flow.minProjectedBalanceCents} />
-          </p>
-        </div>
+            <span
+              className={`truncate ${
+                isOverdraftFloor
+                  ? 'text-red-800/75 dark:text-red-300/75'
+                  : isCautionFloor
+                    ? 'text-amber-800/75 dark:text-amber-300/75'
+                    : 'text-teal-800/75 dark:text-teal-300/75'
+              }`}
+            >
+              {flow.overdraftDaysCount > 0
+                ? `${flow.overdraftDaysCount} día(s) neg.`
+                : 'Sin sobregiros'}
+            </span>
+            <button
+              type="button"
+              disabled={!minPoint}
+              onClick={() => handleJumpToDay(minPoint?.date)}
+              className={`shrink-0 font-semibold hover:underline cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                isOverdraftFloor
+                  ? 'text-red-700 dark:text-red-300'
+                  : isCautionFloor
+                    ? 'text-amber-800 dark:text-amber-300'
+                    : 'text-teal-700 dark:text-teal-300'
+              }`}
+            >
+              Ver día
+            </button>
+          </div>
+        </article>
       </div>
 
       {flow.overdraftDaysCount > 0 && (
@@ -159,7 +512,7 @@ export const CashFlowView: React.FC = () => {
           <span>
             Se detectan <strong>{flow.overdraftDaysCount}</strong> día(s) con liquidez negativa en{' '}
             {monthLabelEs(selectedYear, selectedMonth)}. El punto más bajo proyectado es{' '}
-            <MoneyText cents={flow.minProjectedBalanceCents} className="font-semibold" />.
+            <MoneyText cents={minBalanceCents} className="font-semibold" />.
           </span>
         </div>
       )}
@@ -326,10 +679,17 @@ export const CashFlowView: React.FC = () => {
                 return (
                   <React.Fragment key={pt.date}>
                     <tr
+                      ref={(el) => {
+                        dayRowRefs.current[pt.date] = el;
+                      }}
                       onClick={() => hasTx && setExpandedDate(isExpanded ? null : pt.date)}
                       className={`h-10 transition-colors ${
                         hasTx ? 'cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/50' : ''
-                      } ${pt.isOverdraftProjected ? 'bg-red-50/40 dark:bg-red-950/15' : ''}`}
+                      } ${pt.isOverdraftProjected ? 'bg-red-50/40 dark:bg-red-950/15' : ''} ${
+                        minPoint?.date === pt.date && isExpanded
+                          ? 'bg-teal-50/60 dark:bg-teal-950/25'
+                          : ''
+                      }`}
                     >
                       <td className="pl-5 pr-3 font-mono whitespace-nowrap">
                         <span className="inline-flex items-center gap-1.5">
@@ -493,6 +853,203 @@ export const CashFlowView: React.FC = () => {
           </table>
         </div>
       </section>
+
+      {/* KPI Detail Modals */}
+      <Modal
+        open={activeKpiModal === 'opening'}
+        onClose={() => setActiveKpiModal(null)}
+        title="Detalle de saldo inicial"
+        subtitle={`Arrastre efectivo al día 1 de ${monthLabelEs(selectedYear, selectedMonth)}.`}
+      >
+        <div className="space-y-4 text-xs">
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-100 dark:divide-zinc-800/70">
+            {openingBreakdown.accountsBeforeMonth.length === 0 ? (
+              <p className="px-4 py-3 text-zinc-500">
+                Ninguna cuenta activa tiene fecha de apertura efectiva anterior a este mes.
+              </p>
+            ) : (
+              openingBreakdown.accountsBeforeMonth.map((acc) => (
+                <div key={acc.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">{acc.name}</p>
+                    <p className="text-[11px] text-zinc-500">
+                      Apertura efectiva: {acc.effectiveOpen ? formatDateDMY(acc.effectiveOpen) : '—'}
+                    </p>
+                  </div>
+                  <MoneyText cents={acc.initialBalanceCents} className="font-mono font-medium shrink-0" />
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="space-y-2 rounded-xl bg-zinc-50 dark:bg-zinc-950/60 p-4 border border-zinc-200/80 dark:border-zinc-800">
+            <div className="flex items-center justify-between">
+              <span className="text-zinc-500">Saldo inicial de cuentas abiertas</span>
+              <MoneyText cents={openingBreakdown.accountsInitialSum} className="font-mono" />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-zinc-500">Movimientos netos previos ({prevMonthLabel} y ant.)</span>
+              <MoneyText cents={openingBreakdown.priorNetFlowCents} showSign className="font-mono" />
+            </div>
+            {flow.rpcOpeningCents !== flow.openingBalanceCents && (
+              <div className="flex items-center justify-between">
+                <span className="text-zinc-500">Base RPC de referencia</span>
+                <MoneyText cents={flow.rpcOpeningCents} className="font-mono text-zinc-600 dark:text-zinc-300" />
+              </div>
+            )}
+            <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between font-semibold">
+              <span>Saldo inicial (día 1)</span>
+              <MoneyText cents={flow.openingBalanceCents} className="font-mono text-sky-700 dark:text-sky-400" />
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={activeKpiModal === 'income'}
+        onClose={() => setActiveKpiModal(null)}
+        title="Ingresos del mes"
+        subtitle={`${monthLabelEs(selectedYear, selectedMonth)} · Realizado y planificado en liquidez.`}
+      >
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-3">
+              <p className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80">Realizado (R)</p>
+              <p className="mt-1 font-display text-base font-semibold text-emerald-700 dark:text-emerald-400">
+                <MoneyText cents={flow.totalRealIncomeCents} showSign />
+              </p>
+            </div>
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/50 p-3">
+              <p className="text-[11px] text-zinc-500">Planificado (P)</p>
+              <p className="mt-1 font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                <MoneyText cents={flow.totalPlannedIncomeCents} showSign />
+              </p>
+            </div>
+          </div>
+
+          <div className="max-h-72 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/70 rounded-xl border border-zinc-200 dark:border-zinc-800">
+            {incomeRows.length === 0 ? (
+              <p className="py-6 text-center text-zinc-500">Sin ingresos registrados en este mes.</p>
+            ) : (
+              incomeRows.map((row) => (
+                <div key={row.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">{row.concept}</p>
+                    <p className="text-[11px] text-zinc-500">
+                      {formatDateDMY(row.date)} · {row.subtitle}
+                    </p>
+                  </div>
+                  <MoneyText
+                    cents={row.amountCents}
+                    showSign
+                    className={`font-mono font-medium shrink-0 ${
+                      row.isRealized
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-zinc-600 dark:text-zinc-300'
+                    }`}
+                  />
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={activeKpiModal === 'expense'}
+        onClose={() => setActiveKpiModal(null)}
+        title="Gastos & obligaciones del mes"
+        subtitle={`${monthLabelEs(selectedYear, selectedMonth)} · Excluye gasto desde ahorro para evitar doble conteo.`}
+      >
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-xl border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 p-3">
+              <p className="text-[11px] text-rose-800/80 dark:text-rose-300/80">Realizado (R)</p>
+              <p className="mt-1 font-display text-base font-semibold text-rose-700 dark:text-rose-400">
+                <MoneyText cents={-flow.totalRealExpenseCents} showSign />
+              </p>
+            </div>
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/50 p-3">
+              <p className="text-[11px] text-zinc-500">Planificado (P)</p>
+              <p className="mt-1 font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                <MoneyText cents={-flow.totalPlannedExpenseCents} showSign />
+              </p>
+            </div>
+          </div>
+
+          <div className="max-h-72 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/70 rounded-xl border border-zinc-200 dark:border-zinc-800">
+            {expenseRows.length === 0 ? (
+              <p className="py-6 text-center text-zinc-500">Sin gastos ni obligaciones en este mes.</p>
+            ) : (
+              expenseRows.map((row) => (
+                <div key={row.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">{row.concept}</p>
+                    <p className="text-[11px] text-zinc-500">
+                      {formatDateDMY(row.date)} · {row.subtitle}
+                    </p>
+                  </div>
+                  <MoneyText
+                    cents={-row.amountCents}
+                    showSign
+                    className={`font-mono font-medium shrink-0 ${
+                      row.isRealized
+                        ? 'text-rose-700 dark:text-rose-400'
+                        : 'text-zinc-600 dark:text-zinc-300'
+                    }`}
+                  />
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={activeKpiModal === 'closing'}
+        onClose={() => setActiveKpiModal(null)}
+        title="Detalle de saldo final estimado"
+        subtitle={`Continuidad proyectada hacia ${nextMonthLabel}.`}
+      >
+        <div className="space-y-3 text-xs">
+          <div className="space-y-2 rounded-xl bg-zinc-50 dark:bg-zinc-950/60 p-4 border border-zinc-200/80 dark:border-zinc-800">
+            <div className="flex items-center justify-between">
+              <span className="text-zinc-500">Saldo inicial (día 1)</span>
+              <MoneyText cents={flow.openingBalanceCents} className="font-mono" />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-zinc-500">+ Ingresos (R + P)</span>
+              <MoneyText cents={totalIncomeProjectedCents} showSign className="font-mono text-emerald-700 dark:text-emerald-400" />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-zinc-500">− Gastos &amp; obligaciones (R + P)</span>
+              <MoneyText cents={-totalExpenseProjectedCents} showSign className="font-mono text-rose-700 dark:text-rose-400" />
+            </div>
+            <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between font-semibold">
+              <span>Saldo final estimado (apertura {nextMonthLabel})</span>
+              <MoneyText
+                cents={flow.closingProjectedBalanceCents}
+                className={`font-mono ${
+                  flow.closingProjectedBalanceCents < 0
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-indigo-700 dark:text-indigo-400'
+                }`}
+              />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-zinc-500">Saldo real contabilizado al cierre</span>
+              <MoneyText cents={flow.closingRealBalanceCents} className="font-mono" />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-zinc-500">Diferencia proyectado vs. real</span>
+              <MoneyText cents={totalVarianceCents} showSign className="font-mono" />
+            </div>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };
