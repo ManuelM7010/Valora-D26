@@ -28,7 +28,7 @@ import {
   getLiquidityDeltaCents,
 } from '../../engine';
 import { TRANSACTION_STATUS_LABELS, TRANSACTION_TYPE_LABELS } from '../../types/domain';
-import { compareISO, formatDateDMY, toISODate } from '../../utils/date';
+import { compareISO, formatDateDMY, formatShortDM, getTodayISO, toISODate } from '../../utils/date';
 import { formatMoney, monthLabelEs } from '../../utils/format';
 import { Modal } from '../shared/Modal';
 import { MoneyText } from '../shared/MoneyText';
@@ -209,6 +209,11 @@ export const CashFlowView: React.FC = () => {
   }, [flow.points]);
 
   const isDark = theme === 'dark';
+  const todayIso = getTodayISO();
+  const todayPoint = useMemo(
+    () => flow.points.find((p) => p.date === todayIso) ?? null,
+    [flow.points, todayIso]
+  );
   const totalVarianceCents = flow.closingProjectedBalanceCents - flow.closingRealBalanceCents;
   const totalIncomeProjectedCents = flow.totalRealIncomeCents + flow.totalPlannedIncomeCents;
   const totalExpenseProjectedCents = flow.totalRealExpenseCents + flow.totalPlannedExpenseCents;
@@ -561,6 +566,36 @@ export const CashFlowView: React.FC = () => {
                 tickFormatter={(v) => formatMoney(Math.round(Number(v) * 100), { symbol: currencySymbol, compact: true })}
               />
               <ReferenceLine y={0} stroke="#dc2626" strokeDasharray="4 4" strokeOpacity={0.7} />
+              {todayPoint && (
+                <ReferenceLine
+                  x={formatShortDM(todayIso)}
+                  stroke={isDark ? '#38bdf8' : '#0284c7'}
+                  strokeDasharray="3 3"
+                  strokeOpacity={0.85}
+                  label={{
+                    value: 'Hoy',
+                    position: 'top',
+                    fill: isDark ? '#7dd3fc' : '#0369a1',
+                    fontSize: 10,
+                    fontWeight: 600,
+                  }}
+                />
+              )}
+              {minPoint && minPoint.date !== todayIso && (
+                <ReferenceLine
+                  x={minPoint.label}
+                  stroke={minBalanceCents < 0 ? '#dc2626' : '#d97706'}
+                  strokeDasharray="3 3"
+                  strokeOpacity={0.75}
+                  label={{
+                    value: `Mín D${minPoint.dayNumber}`,
+                    position: 'insideTopRight',
+                    fill: minBalanceCents < 0 ? (isDark ? '#fca5a5' : '#b91c1c') : isDark ? '#fcd34d' : '#b45309',
+                    fontSize: 10,
+                    fontWeight: 600,
+                  }}
+                />
+              )}
               <Tooltip
                 content={({ active, payload, label }) => {
                   if (!active || !payload?.length) return null;
@@ -627,7 +662,29 @@ export const CashFlowView: React.FC = () => {
       {/* Daily Table */}
       <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
         <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-display text-base font-semibold">Detalle día a día</h2>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <h2 className="font-display text-base font-semibold">Detalle día a día</h2>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-500 dark:text-zinc-400">
+              {todayPoint && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-sky-200 dark:bg-sky-700 border border-sky-400/70" />
+                  Hoy
+                </span>
+              )}
+              {minPoint && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-200 dark:bg-amber-700 border border-amber-400/70" />
+                  Menor liquidez
+                </span>
+              )}
+              {flow.overdraftDaysCount > 0 && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-gradient-to-r from-red-300 to-rose-100 dark:from-red-700 dark:to-rose-950 border border-red-400/60" />
+                  Negativo
+                </span>
+              )}
+            </div>
+          </div>
           <div className="flex items-center gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800/70">
             <button
               type="button"
@@ -669,6 +726,9 @@ export const CashFlowView: React.FC = () => {
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70 text-xs">
               {visiblePoints.map((pt) => {
                 const isExpanded = expandedDate === pt.date;
+                const isToday = pt.date === todayIso;
+                const isMinDay = minPoint?.date === pt.date;
+                const isNegative = pt.isOverdraftProjected || pt.isOverdraftReal;
                 const plannedNet = pt.plannedIncomeCents - pt.plannedExpenseCents;
                 const plannedCommitments = pt.plannedCommitments ?? [];
                 const plannedCardPayments = pt.plannedCardPayments ?? [];
@@ -676,6 +736,13 @@ export const CashFlowView: React.FC = () => {
                   pt.transactions.length > 0 ||
                   plannedCommitments.length > 0 ||
                   plannedCardPayments.length > 0;
+                const rowBgClass = isNegative
+                  ? 'bg-gradient-to-r from-red-100/75 via-rose-50/55 to-transparent dark:from-red-950/50 dark:via-rose-950/25 dark:to-transparent'
+                  : isToday
+                    ? 'bg-gradient-to-r from-sky-100/80 via-sky-50/50 to-transparent dark:from-sky-950/50 dark:via-sky-950/25 dark:to-transparent'
+                    : isMinDay
+                      ? 'bg-gradient-to-r from-amber-100/70 via-amber-50/45 to-transparent dark:from-amber-950/40 dark:via-amber-950/20 dark:to-transparent'
+                      : '';
                 return (
                   <React.Fragment key={pt.date}>
                     <tr
@@ -684,12 +751,12 @@ export const CashFlowView: React.FC = () => {
                       }}
                       onClick={() => hasTx && setExpandedDate(isExpanded ? null : pt.date)}
                       className={`h-10 transition-colors ${
-                        hasTx ? 'cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/50' : ''
-                      } ${pt.isOverdraftProjected ? 'bg-red-50/40 dark:bg-red-950/15' : ''} ${
-                        minPoint?.date === pt.date && isExpanded
-                          ? 'bg-teal-50/60 dark:bg-teal-950/25'
+                        hasTx ? 'cursor-pointer hover:brightness-97 dark:hover:brightness-110' : ''
+                      } ${rowBgClass} ${
+                        !isNegative && !isToday && !isMinDay && hasTx
+                          ? 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
                           : ''
-                      }`}
+                      } ${isMinDay && isExpanded ? 'ring-1 ring-inset ring-amber-400/50 dark:ring-amber-500/40' : ''}`}
                     >
                       <td className="pl-5 pr-3 font-mono whitespace-nowrap">
                         <span className="inline-flex items-center gap-1.5">
@@ -702,8 +769,26 @@ export const CashFlowView: React.FC = () => {
                           ) : (
                             <span className="w-3.5 inline-block" />
                           )}
-                          <span>{formatDateDMY(pt.date)}</span>
-                          {pt.isOverdraftProjected && (
+                          <span className={isToday ? 'font-semibold text-sky-900 dark:text-sky-200' : ''}>
+                            {formatDateDMY(pt.date)}
+                          </span>
+                          {isToday && (
+                            <span className="rounded-full bg-sky-600 dark:bg-sky-500 px-1.5 py-0.5 font-sans text-[10px] font-semibold leading-none text-white">
+                              Hoy
+                            </span>
+                          )}
+                          {isMinDay && (
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 font-sans text-[10px] font-semibold leading-none ${
+                                isNegative
+                                  ? 'bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-300'
+                                  : 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300'
+                              }`}
+                            >
+                              Menor liquidez
+                            </span>
+                          )}
+                          {isNegative && (
                             <span className="text-[11px] font-sans font-medium text-red-600 dark:text-red-400">
                               · Sobregiro
                             </span>

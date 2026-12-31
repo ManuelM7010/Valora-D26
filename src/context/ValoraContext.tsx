@@ -244,6 +244,13 @@ export const ValoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [user?.id]);
 
+  // Siempre ubica la app en el mes actual según la fecha del día al entrar o cambiar sesión
+  useEffect(() => {
+    const current = parseISODate(getTodayISO());
+    setSelectedYear(current.year);
+    setSelectedMonth(current.month);
+  }, [user?.id]);
+
   // Nunca consulta Supabase sin sesión autenticada
   useEffect(() => {
     if (user?.id) {
