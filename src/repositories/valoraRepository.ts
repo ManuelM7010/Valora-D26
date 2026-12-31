@@ -508,6 +508,24 @@ export const transactionsRepo = {
       throw normalizeSupabaseError(err, 'consultar los movimientos', 'transactions');
     }
   },
+  async listRealizedSavingsMovements(userId: string, savingsAccountId: string): Promise<Transaction[]> {
+    try {
+      const { data, error } = await requireSupabaseClient()
+        .from('transactions')
+        .select('*')
+        .eq('user_id', userId)
+        .eq('savings_account_id', savingsAccountId)
+        .eq('status', 'realizado')
+        .in('type', ['aporte_ahorro', 'retiro_ahorro', 'gasto_desde_ahorro'])
+        .order('date', { ascending: false });
+      if (error) throw error;
+      return ((data ?? []) as DbTransactionRow[])
+        .map(mapTransactionFromDb)
+        .sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : b.createdAt > a.createdAt ? 1 : -1));
+    } catch (err) {
+      throw normalizeSupabaseError(err, 'consultar los movimientos de ahorro', 'transactions');
+    }
+  },
   async create(userId: string, input: TransactionInput): Promise<Transaction> {
     try {
       const { data, error } = await requireSupabaseClient()

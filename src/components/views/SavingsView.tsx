@@ -1,8 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Edit3, PiggyBank, Plus, Trash2 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { useValora } from '../../context/ValoraContext';
 import { computeSavingsBalanceCents } from '../../engine';
-import type { SavingsAccount, SavingsAccountInput } from '../../types/domain';
+import { transactionsRepo } from '../../repositories/valoraRepository';
+import {
+  TRANSACTION_TYPE_LABELS,
+  type SavingsAccount,
+  type SavingsAccountInput,
+  type Transaction,
+} from '../../types/domain';
 import { formatDateDMY, getTodayISO } from '../../utils/date';
 import { centsToInputString, formatPercent, parseCurrencyToCents } from '../../utils/format';
 import { Modal } from '../shared/Modal';
@@ -13,9 +20,13 @@ const INPUT_CLASS =
 const LABEL_CLASS = 'block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5';
 
 export const SavingsView: React.FC = () => {
+  const { user } = useAuth();
   const { data, createSavings, updateSavings, deleteSavings, openQuickCreate } = useValora();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SavingsAccount | null>(null);
+  const [movementsByGoal, setMovementsByGoal] = useState<Record<string, Transaction[]>>({});
+  const [movementsLoading, setMovementsLoading] = useState<Record<string, boolean>>({});
+  const [movementsError, setMovementsError] = useState<Record<string, string | null>>({});
 
   const [form, setForm] = useState({
     name: '',
@@ -27,15 +38,86 @@ export const SavingsView: React.FC = () => {
     notes: '',
   });
 
+  const activeGoalList = useMemo(
+    () => data.savingsAccounts.filter((s) => !s.isArchived),
+    [data.savingsAccounts]
+  );
+
+  const activeGoalIdsKey = useMemo(
+    () => activeGoalList.map((s) => s.id).sort().join(','),
+    [activeGoalList]
+  );
+
+  useEffect(() => {
+    const userId = user?.id;
+    const goalIds = activeGoalIdsKey ? activeGoalIdsKey.split(',') : [];
+
+    if (!userId || goalIds.length === 0) {
+      setMovementsByGoal({});
+      setMovementsLoading({});
+      setMovementsError({});
+      return;
+    }
+
+    let cancelled = false;
+
+    setMovementsLoading((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const id of goalIds) next[id] = prev[id] ?? true;
+      return next;
+    });
+
+    goalIds.forEach((goalId) => {
+      setMovementsLoading((prev) => ({ ...prev, [goalId]: true }));
+      transactionsRepo
+        .listRealizedSavingsMovements(userId, goalId)
+        .then((rows) => {
+          if (cancelled) return;
+          setMovementsByGoal((prev) => ({ ...prev, [goalId]: rows }));
+          setMovementsError((prev) => ({ ...prev, [goalId]: null }));
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          const message =
+            err instanceof Error ? err.message : 'No se pudieron cargar los movimientos.';
+          setMovementsError((prev) => ({ ...prev, [goalId]: message }));
+        })
+        .finally(() => {
+          if (cancelled) return;
+          setMovementsLoading((prev) => ({ ...prev, [goalId]: false }));
+        });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, activeGoalIdsKey, data.transactions]);
+
   const activeGoals = useMemo(
     () =>
-      data.savingsAccounts
-        .filter((s) => !s.isArchived)
-        .map((s) => ({
+      activeGoalList.map((s) => {
+        const hasFetched = Object.prototype.hasOwnProperty.call(movementsByGoal, s.id);
+        const movements = hasFetched
+          ? movementsByGoal[s.id]
+          : data.transactions
+              .filter(
+                (tx) =>
+                  tx.status === 'realizado' &&
+                  tx.savingsAccountId === s.id &&
+                  (tx.type === 'aporte_ahorro' ||
+                    tx.type === 'retiro_ahorro' ||
+                    tx.type === 'gasto_desde_ahorro')
+              )
+              .sort((a, b) =>
+                b.date > a.date ? 1 : b.date < a.date ? -1 : b.createdAt > a.createdAt ? 1 : -1
+              );
+        return {
           goal: s,
-          balanceCents: computeSavingsBalanceCents(s, data.transactions),
-        })),
-    [data.savingsAccounts, data.transactions]
+          movements,
+          balanceCents: computeSavingsBalanceCents(s, movements),
+        };
+      }),
+    [activeGoalList, movementsByGoal, data.transactions]
   );
 
   const totalSaved = activeGoals.reduce((sum, g) => sum + g.balanceCents, 0);
@@ -133,11 +215,13 @@ export const SavingsView: React.FC = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-          {activeGoals.map(({ goal, balanceCents }) => {
+          {activeGoals.map(({ goal, movements, balanceCents }) => {
             const pct =
               goal.targetAmountCents > 0
                 ? Math.min(100, Math.round((balanceCents / goal.targetAmountCents) * 100))
                 : 0;
+            const isLoadingMovements = Boolean(movementsLoading[goal.id]);
+            const errorMovements = movementsError[goal.id];
             return (
               <article
                 key={goal.id}
@@ -187,6 +271,61 @@ export const SavingsView: React.FC = () => {
                     Objetivo: <MoneyText cents={goal.targetAmountCents} /> · Aporte mensual:{' '}
                     <MoneyText cents={goal.monthlyPlannedContributionCents} />
                   </p>
+
+                  <div className="mt-4 pt-3 border-t border-zinc-100 dark:border-zinc-800">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <h4 className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                        Movimientos
+                      </h4>
+                      <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                        {movements.length}
+                      </span>
+                    </div>
+
+                    {isLoadingMovements && movements.length === 0 ? (
+                      <p className="py-2 text-xs text-zinc-500">Cargando movimientos...</p>
+                    ) : errorMovements && movements.length === 0 ? (
+                      <p className="py-2 text-xs text-red-600 dark:text-red-400">{errorMovements}</p>
+                    ) : movements.length === 0 ? (
+                      <p className="py-2 text-xs text-zinc-500">
+                        Sin movimientos realizados en esta meta.
+                      </p>
+                    ) : (
+                      <ul className="max-h-48 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800/70 pr-1">
+                        {movements.map((tx) => {
+                          const isContribution = tx.type === 'aporte_ahorro';
+                          const signedCents = isContribution ? tx.amountCents : -tx.amountCents;
+                          return (
+                            <li
+                              key={tx.id}
+                              className="py-2 flex items-start justify-between gap-3 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                                  {tx.concept}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-zinc-500">
+                                  <span className="font-mono tabular-nums">
+                                    {formatDateDMY(tx.date)}
+                                  </span>{' '}
+                                  · {TRANSACTION_TYPE_LABELS[tx.type]}
+                                </p>
+                              </div>
+                              <span
+                                className={`shrink-0 font-mono font-medium tabular-nums ${
+                                  isContribution
+                                    ? 'text-teal-700 dark:text-teal-400'
+                                    : 'text-zinc-700 dark:text-zinc-300'
+                                }`}
+                              >
+                                <MoneyText cents={signedCents} showSign />
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 pt-3 border-t border-zinc-100 dark:border-zinc-800">

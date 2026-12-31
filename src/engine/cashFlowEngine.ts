@@ -294,9 +294,13 @@ export function computeSavingsBalanceCents(
   let balance = savings.initialBalanceCents;
   for (const tx of transactions) {
     if (tx.status !== 'realizado' || tx.savingsAccountId !== savings.id) continue;
-    hasLinkedTx = true;
-    if (tx.type === 'aporte_ahorro') balance += tx.amountCents;
-    else if (tx.type === 'retiro_ahorro' || tx.type === 'gasto_desde_ahorro') balance -= tx.amountCents;
+    if (tx.type === 'aporte_ahorro') {
+      hasLinkedTx = true;
+      balance += tx.amountCents;
+    } else if (tx.type === 'retiro_ahorro' || tx.type === 'gasto_desde_ahorro') {
+      hasLinkedTx = true;
+      balance -= tx.amountCents;
+    }
   }
   return hasLinkedTx ? Math.max(0, balance) : Math.max(0, savings.currentBalanceCents);
 }

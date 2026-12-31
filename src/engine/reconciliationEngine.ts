@@ -308,8 +308,7 @@ export function buildMonthlyCloseSummary(
         tx.type === 'cuota_tarjeta' ||
         tx.type === 'cuota_prestamo' ||
         tx.type === 'suscripcion' ||
-        tx.type === 'servicio' ||
-        tx.type === 'gasto_desde_ahorro'
+        tx.type === 'servicio'
     )
     .reduce((sum, tx) => sum + tx.amountCents, 0);
 

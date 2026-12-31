@@ -130,7 +130,11 @@ export const TransactionsView: React.FC = () => {
       if (entry.status === 'realizado') {
         if (entry.type === 'ingreso' || entry.type === 'retiro_ahorro') {
           realIncome += entry.amountCents;
-        } else if (entry.type !== 'transferencia' && entry.type !== 'pago_tarjeta') {
+        } else if (
+          entry.type !== 'transferencia' &&
+          entry.type !== 'pago_tarjeta' &&
+          entry.type !== 'gasto_desde_ahorro'
+        ) {
           realExpense += entry.amountCents;
         }
       }
