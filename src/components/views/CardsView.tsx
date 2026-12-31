@@ -114,6 +114,39 @@ const CARD_COLOR_PRESETS: CardColorPreset[] = [
     accentDotClass: 'bg-orange-200/85',
     glintClass: 'from-orange-100/24 via-white/5 to-transparent',
   },
+  {
+    id: 'marino',
+    label: 'Azul marino',
+    hex: '#0A1A3F',
+    gradientClass: 'bg-gradient-to-br from-[#132C5E] via-[#0B1D42] to-[#050C1F]',
+    accentDotClass: 'bg-sky-200/80',
+    glintClass: 'from-sky-300/18 via-white/5 to-transparent',
+  },
+  {
+    id: 'gris-rosa',
+    label: 'Gris-rosa',
+    hex: '#8B6B72',
+    gradientClass: 'bg-gradient-to-br from-[#AE9298] via-[#84666E] to-[#4F3B41]',
+    accentDotClass: 'bg-rose-100/90',
+    glintClass: 'from-rose-100/26 via-white/10 to-transparent',
+  },
+  {
+    id: 'vino',
+    label: 'Vino',
+    hex: '#6B1D3B',
+    gradientClass: 'bg-gradient-to-br from-[#881F47] via-[#5F1632] to-[#2B0816]',
+    accentDotClass: 'bg-rose-200/85',
+    glintClass: 'from-rose-200/18 via-white/5 to-transparent',
+  },
+  {
+    id: 'plata',
+    label: 'Plata',
+    hex: '#D4D4D8',
+    gradientClass: 'bg-gradient-to-br from-[#E4E4E7] via-[#D4D4D8] to-[#A1A1AA]',
+    accentDotClass: 'bg-zinc-700/75',
+    glintClass: 'from-white/65 via-white/20 to-zinc-400/25',
+    isLight: true,
+  },
 ];
 
 const CARD_NETWORK_OPTIONS: Array<{ value: string; label: string }> = [
@@ -1245,7 +1278,7 @@ export const CardsView: React.FC = () => {
           {/* Gradient Color Palette */}
           <div>
             <label className={LABEL_CLASS}>Color y degradado de la tarjeta</label>
-            <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
               <button
                 type="button"
                 onClick={() => setForm({ ...form, color: AUTO_CARD_COLOR })}
