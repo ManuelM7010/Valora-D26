@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   accountsRepo,
   budgetsRepo,
@@ -17,6 +17,7 @@ import {
   type PayCommitmentPeriodParams,
   type TableLoadWarning,
 } from '../repositories/valoraRepository';
+import { getSupabaseClient } from '../services/supabase';
 import { computeRpcOpeningCentsForMonth, periodMonthFromYearMonth } from '../engine';
 import type {
   AccountInput,
@@ -30,6 +31,7 @@ import type {
   ItemBudgetInput,
   MonthlyCloseInput,
   SavingsAccountInput,
+  Transaction,
   TransactionInput,
   ValoraDataset,
 } from '../types/domain';
@@ -55,6 +57,41 @@ const EMPTY_DATASET: ValoraDataset = {
   monthlyCloses: [],
   settings: null,
 };
+
+function mapRealtimeTransaction(raw: Record<string, unknown>): Transaction {
+  const amountCents =
+    typeof raw.amount_cents === 'number'
+      ? raw.amount_cents
+      : typeof raw.amountCents === 'number'
+      ? raw.amountCents
+      : 0;
+
+  const status = (raw.status as Transaction['status']) || 'borrador';
+  const type = (raw.type as Transaction['type']) || 'gasto';
+
+  return {
+    id: String(raw.id ?? ''),
+    userId: String(raw.user_id ?? raw.userId ?? ''),
+    type,
+    status,
+    origin: (raw.origin as Transaction['origin']) ?? 'manual',
+    concept: String(raw.concept ?? 'Movimiento'),
+    amountCents,
+    date: String(raw.date ?? getTodayISO()),
+    accountId: (raw.account_id as string | null) ?? null,
+    creditCardId: (raw.credit_card_id as string | null) ?? null,
+    cardCycleKey: (raw.card_cycle_key as string | null) ?? null,
+    savingsAccountId: (raw.savings_account_id as string | null) ?? null,
+    categoryId: (raw.category_id as string | null) ?? null,
+    commitmentId: (raw.commitment_id as string | null) ?? null,
+    transferAccountId: (raw.transfer_account_id as string | null) ?? null,
+    notes: (raw.notes as string | null) ?? null,
+    externalRef: (raw.external_ref as string | null) ?? null,
+    reviewedAt: (raw.reviewed_at as string | null) ?? null,
+    createdAt: String(raw.created_at ?? new Date().toISOString()),
+    updatedAt: String(raw.updated_at ?? raw.created_at ?? new Date().toISOString()),
+  };
+}
 
 interface ValoraContextValue {
   data: ValoraDataset;
@@ -173,6 +210,7 @@ export const ValoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isQuickCreateOpen, setIsQuickCreateOpen] = useState(false);
   const [quickCreatePreset, setQuickCreatePreset] = useState<Partial<TransactionInput> | null>(null);
+  const notifiedDraftIdsRef = useRef<Set<string>>(new Set());
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -260,6 +298,75 @@ export const ValoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setError(null);
     }
   }, [user?.id, refresh]);
+
+  // Suscripción Realtime a public.transactions para borradores y cambios en vivo
+  useEffect(() => {
+    if (!user?.id) return;
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    const channel = client
+      .channel(`valora-transactions-${user.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'transactions',
+          filter: `user_id=eq.${user.id}`,
+        },
+        (payload) => {
+          const incoming = mapRealtimeTransaction((payload.new ?? {}) as Record<string, unknown>);
+          if (!incoming.id) return;
+
+          setData((prev) => {
+            const exists = prev.transactions.some((t) => t.id === incoming.id);
+            if (exists) {
+              return {
+                ...prev,
+                transactions: prev.transactions.map((t) => (t.id === incoming.id ? incoming : t)),
+              };
+            }
+            return {
+              ...prev,
+              transactions: [incoming, ...prev.transactions].sort((a, b) =>
+                b.date > a.date ? 1 : b.date < a.date ? -1 : 0
+              ),
+            };
+          });
+
+          if (incoming.status === 'borrador' && !notifiedDraftIdsRef.current.has(incoming.id)) {
+            notifiedDraftIdsRef.current.add(incoming.id);
+            const origen = incoming.origin === 'telegram' ? 'Telegram' : 'externo';
+            const monto = (incoming.amountCents / 100).toFixed(2);
+            notify(`Nuevo borrador (${origen}): ${incoming.concept} ($${monto})`, 'info');
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'transactions',
+          filter: `user_id=eq.${user.id}`,
+        },
+        (payload) => {
+          const updated = mapRealtimeTransaction((payload.new ?? {}) as Record<string, unknown>);
+          if (!updated.id) return;
+
+          setData((prev) => ({
+            ...prev,
+            transactions: prev.transactions.map((t) => (t.id === updated.id ? updated : t)),
+          }));
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [user?.id, notify]);
 
   const goToPrevMonth = useCallback(() => {
     const next = addMonths(selectedYear, selectedMonth, -1);
@@ -610,7 +717,6 @@ export const ValoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const userId = requireUserId();
         await payCommitmentPeriodRpc(params);
 
-        // Refresco estricto en orden: commitment_payments -> commitments -> transactions -> caché/RPC del mes
         const nextCommitmentPayments = await commitmentPaymentsRepo.listAll(userId);
         const nextCommitments = await commitmentsRepo.listAll(userId);
         const nextTransactions = await transactionsRepo.listAll(userId);
@@ -691,6 +797,9 @@ export const ValoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (input: TransactionInput) => {
       try {
         const created = await transactionsRepo.create(requireUserId(), input);
+        if (input.status === 'borrador') {
+          notifiedDraftIdsRef.current.add(created.id);
+        }
         setData((d) => ({
           ...d,
           transactions: [created, ...d.transactions].sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0)),
